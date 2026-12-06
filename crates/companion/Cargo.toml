@@ -1,0 +1,44 @@
+[package]
+name = "companion"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "companion"
+path = "src/main.rs"
+
+[dependencies]
+axum = { version = "0.8", features = ["json"] }
+
+tokio = {
+    version = "1",
+    features = [
+        "macros",
+        "rt-multi-thread",
+        "net",
+        "fs"
+    ]
+}
+
+tower-http = {
+    version = "0.6",
+    features = ["fs"]
+}
+
+serde.workspace = true
+serde_json.workspace = true
+
+uuid = {
+    version = "1",
+    features = ["v4", "serde"]
+}
+
+sqlx = {
+    version = "0.8",
+    default-features = false,
+    features = [
+        "runtime-tokio-rustls",
+        "sqlite"
+    ]
+}

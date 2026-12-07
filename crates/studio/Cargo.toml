@@ -28,7 +28,7 @@ iced = {
 iced = {
     version = "=0.14.0",
     default-features = false,
-    features = ["wgpu", "webgl", "fira-sans"]
+    features = ["wgpu", "webgl", "fira-sans","advanced"]
 }
 console_log = "1.0"
 console_error_panic_hook = "0.1"

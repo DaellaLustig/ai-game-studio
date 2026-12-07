@@ -135,9 +135,11 @@ pub enum Message {
     ProjectCreated(Result<Project, String>),
     ProjectUpdated(Result<Project, String>),
 
-    // Portapapeles del navegador para campos de texto normales.
+    // Portapapeles web.
     WebFieldPaste,
     WebFieldPasteText(Option<String>),
+    WebFieldCopy,
+    WebFieldCopyText(Option<String>),
 }
 
 pub fn boot() -> (StudioApp, Task<Message>) {
@@ -151,12 +153,57 @@ pub fn boot() -> (StudioApp, Task<Message>) {
     )
 }
 
+// -----------------------------------------------------------------------------
+// SUSCRIPCIONES
+// -----------------------------------------------------------------------------
+
 pub fn subscription(state: &StudioApp) -> Subscription<Message> {
-    state
-        .description_editor
-        .subscription()
-        .map(Message::DescriptionEditor)
+    Subscription::batch([
+        state
+            .description_editor
+            .subscription()
+            .map(Message::DescriptionEditor),
+
+        // Escuchamos también los eventos capturados por los widgets.
+        // Es importante: text_input captura Ctrl+C y Ctrl+V.
+        iced::event::listen_with(|event, _status, _window| {
+            let iced::Event::Keyboard(
+                iced::keyboard::Event::KeyPressed {
+                    key,
+                    modifiers,
+                    ..
+                },
+            ) = event
+            else {
+                return None;
+            };
+
+            if !modifiers.control() {
+                return None;
+            }
+
+            match key {
+                iced::keyboard::Key::Character(character)
+                    if character.eq_ignore_ascii_case("v") =>
+                {
+                    Some(Message::WebFieldPaste)
+                }
+
+                iced::keyboard::Key::Character(character)
+                    if character.eq_ignore_ascii_case("c") =>
+                {
+                    Some(Message::WebFieldCopy)
+                }
+
+                _ => None,
+            }
+        }),
+    ])
 }
+
+// -----------------------------------------------------------------------------
+// UPDATE
+// -----------------------------------------------------------------------------
 
 pub fn update(state: &mut StudioApp, message: Message) -> Task<Message> {
     match message {
@@ -171,7 +218,10 @@ pub fn update(state: &mut StudioApp, message: Message) -> Task<Message> {
             return output.task.map(Message::DescriptionEditor);
         }
 
-        // Portapapeles web: lectura asíncrona.
+        // ---------------------------------------------------------------------
+        // PORTAPAPELES WEB
+        // ---------------------------------------------------------------------
+
         Message::WebFieldPaste => {
             #[cfg(target_arch = "wasm32")]
             {
@@ -180,11 +230,13 @@ pub fn update(state: &mut StudioApp, message: Message) -> Task<Message> {
                     Message::WebFieldPasteText,
                 );
             }
+
+            #[cfg(not(target_arch = "wasm32"))]
+            {
+                return Task::none();
+            }
         }
 
-        // Una vez leído el portapapeles, reproducimos el texto
-        // como eventos de teclado para que Iced lo introduzca
-        // en el campo que tiene el foco.
         Message::WebFieldPasteText(text) => {
             #[cfg(target_arch = "wasm32")]
             {
@@ -198,6 +250,41 @@ pub fn update(state: &mut StudioApp, message: Message) -> Task<Message> {
                 let _ = text;
             }
         }
+
+        Message::WebFieldCopy => {
+            #[cfg(target_arch = "wasm32")]
+            {
+                return iced::advanced::widget::operate(
+                    FocusedTextInput::default(),
+                )
+                .map(Message::WebFieldCopyText);
+            }
+
+            #[cfg(not(target_arch = "wasm32"))]
+            {
+                return Task::none();
+            }
+        }
+
+        Message::WebFieldCopyText(text) => {
+            #[cfg(target_arch = "wasm32")]
+            {
+                if let Some(text) = text {
+                    if !text.is_empty() {
+                        write_web_clipboard(&text);
+                    }
+                }
+            }
+
+            #[cfg(not(target_arch = "wasm32"))]
+            {
+                let _ = text;
+            }
+        }
+
+        // ---------------------------------------------------------------------
+        // CHAT
+        // ---------------------------------------------------------------------
 
         Message::PromptChanged(value) => {
             state.prompt = value;
@@ -215,6 +302,10 @@ pub fn update(state: &mut StudioApp, message: Message) -> Task<Message> {
                         .to_string();
             }
         }
+
+        // ---------------------------------------------------------------------
+        // PROYECTOS
+        // ---------------------------------------------------------------------
 
         Message::CreateProject => {
             state.new_project_name.clear();
@@ -393,32 +484,62 @@ pub fn update(state: &mut StudioApp, message: Message) -> Task<Message> {
 }
 
 // -----------------------------------------------------------------------------
-// Portapapeles web
+// OPERACIÓN PARA ENCONTRAR EL TEXT_INPUT ENFOCADO
 // -----------------------------------------------------------------------------
 
-/// Gestiona el pegado según la plataforma.
-///
-/// En WASM solicita el contenido al portapapeles del navegador.
-/// En escritorio conserva el comportamiento nativo de Iced.
-fn handle_text_paste(
-    value: String,
-    native_message: fn(String) -> Message,
-) -> Message {
-    #[cfg(target_arch = "wasm32")]
-    {
-        let _ = value;
-        let _ = native_message;
+#[cfg(target_arch = "wasm32")]
+#[derive(Default)]
+struct FocusedTextInput {
+    last_text: Option<String>,
+    found: Option<String>,
+}
 
-        Message::WebFieldPaste
+#[cfg(target_arch = "wasm32")]
+impl iced::advanced::widget::Operation<Option<String>> for FocusedTextInput {
+    fn text_input(
+        &mut self,
+        _id: Option<&iced::advanced::widget::Id>,
+        _bounds: iced::Rectangle,
+        state: &mut dyn iced::advanced::widget::operation::TextInput,
+    ) {
+        self.last_text = Some(state.text().to_owned());
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
-    {
-        native_message(value)
+    fn focusable(
+        &mut self,
+        _id: Option<&iced::advanced::widget::Id>,
+        _bounds: iced::Rectangle,
+        state: &mut dyn iced::advanced::widget::operation::Focusable,
+    ) {
+        let text = self.last_text.take();
+
+        if state.is_focused() && self.found.is_none() {
+            self.found = text;
+        }
+    }
+
+    fn traverse(
+        &mut self,
+        operate: &mut dyn FnMut(
+            &mut dyn iced::advanced::widget::Operation<Option<String>>,
+        ),
+    ) {
+        operate(self);
+    }
+
+    fn finish(
+        &self,
+    ) -> iced::advanced::widget::operation::Outcome<Option<String>> {
+        iced::advanced::widget::operation::Outcome::Some(
+            self.found.clone(),
+        )
     }
 }
 
-/// Lee el portapapeles del navegador.
+// -----------------------------------------------------------------------------
+// PORTAPAPELES DEL NAVEGADOR
+// -----------------------------------------------------------------------------
+
 #[cfg(target_arch = "wasm32")]
 async fn read_web_clipboard() -> Option<String> {
     let window = web_sys::window()?;
@@ -430,10 +551,13 @@ async fn read_web_clipboard() -> Option<String> {
         .as_string()
 }
 
-/// Introduce el texto mediante eventos de teclado sintéticos.
-///
-/// Iced recibe estos eventos en su canvas y los procesa
-/// como si el usuario estuviera escribiendo.
+#[cfg(target_arch = "wasm32")]
+fn write_web_clipboard(text: &str) {
+    if let Some(window) = web_sys::window() {
+        let _ = window.navigator().clipboard().write_text(text);
+    }
+}
+
 #[cfg(target_arch = "wasm32")]
 fn synthesize_web_typing(text: &str) {
     let Some(canvas) = web_sys::window()
@@ -482,7 +606,7 @@ impl StudioApp {
 }
 
 // -----------------------------------------------------------------------------
-// API Companion
+// API COMPANION
 // -----------------------------------------------------------------------------
 
 #[cfg(target_arch = "wasm32")]
@@ -618,7 +742,7 @@ async fn update_project(
 }
 
 // -----------------------------------------------------------------------------
-// Interfaz
+// INTERFAZ
 // -----------------------------------------------------------------------------
 
 pub fn view(state: &StudioApp) -> Element<'_, Message> {
@@ -815,9 +939,6 @@ fn chat_panel(state: &StudioApp) -> Element<'_, Message> {
                 &state.prompt
             )
             .on_input(Message::PromptChanged)
-            .on_paste(|value| {
-                handle_text_paste(value, Message::PromptChanged)
-            })
             .on_submit(Message::SubmitPrompt)
             .padding(14)
             .size(14),
@@ -893,12 +1014,6 @@ fn project_form(state: &StudioApp) -> Element<'_, Message> {
 
             text_input("Ej. Mi aventura", &state.new_project_name)
                 .on_input(Message::NewProjectNameChanged)
-                .on_paste(|value| {
-                    handle_text_paste(
-                        value,
-                        Message::NewProjectNameChanged,
-                    )
-                })
                 .padding(12)
                 .size(14),
 
@@ -922,12 +1037,6 @@ fn project_form(state: &StudioApp) -> Element<'_, Message> {
                 &state.new_project_genre,
             )
             .on_input(Message::NewProjectGenreChanged)
-            .on_paste(|value| {
-                handle_text_paste(
-                    value,
-                    Message::NewProjectGenreChanged,
-                )
-            })
             .padding(12)
             .size(14),
 
@@ -938,12 +1047,6 @@ fn project_form(state: &StudioApp) -> Element<'_, Message> {
                 &state.new_project_platform,
             )
             .on_input(Message::NewProjectPlatformChanged)
-            .on_paste(|value| {
-                handle_text_paste(
-                    value,
-                    Message::NewProjectPlatformChanged,
-                )
-            })
             .padding(12)
             .size(14),
 
@@ -979,14 +1082,6 @@ fn project_workspace(state: &StudioApp) -> Element<'_, Message> {
             .view()
             .map(Message::DescriptionEditor);
 
-    let project_id = state
-        .active_project
-        .as_ref()
-        .map(|p| p.id.as_str())
-        .unwrap_or("");
-
-    let _ = project_id;
-
     container(
         column![
             row![
@@ -1009,12 +1104,6 @@ fn project_workspace(state: &StudioApp) -> Element<'_, Message> {
 
             text_input("Nombre del proyecto", &state.new_project_name)
                 .on_input(Message::NewProjectNameChanged)
-                .on_paste(|value| {
-                    handle_text_paste(
-                        value,
-                        Message::NewProjectNameChanged,
-                    )
-                })
                 .padding(11),
 
             text("DESCRIPCIÓN").size(10).color(MUTED),
@@ -1028,24 +1117,12 @@ fn project_workspace(state: &StudioApp) -> Element<'_, Message> {
 
             text_input("Género", &state.new_project_genre)
                 .on_input(Message::NewProjectGenreChanged)
-                .on_paste(|value| {
-                    handle_text_paste(
-                        value,
-                        Message::NewProjectGenreChanged,
-                    )
-                })
                 .padding(11),
 
             text("PLATAFORMA").size(10).color(MUTED),
 
             text_input("Plataforma", &state.new_project_platform)
                 .on_input(Message::NewProjectPlatformChanged)
-                .on_paste(|value| {
-                    handle_text_paste(
-                        value,
-                        Message::NewProjectPlatformChanged,
-                    )
-                })
                 .padding(11),
 
             row![
@@ -1311,7 +1388,7 @@ fn category_button(
 }
 
 // -----------------------------------------------------------------------------
-// Estilos
+// ESTILOS
 // -----------------------------------------------------------------------------
 
 fn background_style(_: &iced::Theme) -> iced::widget::container::Style {

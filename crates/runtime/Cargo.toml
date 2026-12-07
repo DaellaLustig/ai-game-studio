@@ -5,7 +5,18 @@ edition.workspace = true
 license.workspace = true
 
 [lib]
-crate-type = ["cdylib", "rlib"]
+name = "runtime_core"
+crate-type = ["rlib"]
+
+[[bin]]
+name = "runtime"
+path = "src/main.rs"
 
 [dependencies]
 protocol = { path = "../protocol" }
+
+bevy = {
+    version = "=0.20.1",
+    default-features = false,
+    features = ["2d", "web"]
+}

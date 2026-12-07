@@ -1907,6 +1907,8 @@ dependencies = [
  "serde_json",
  "tokio",
  "unic-langid",
+ "wasm-bindgen-futures",
+ "web-sys",
  "web-time",
 ]
 
@@ -4494,6 +4496,8 @@ dependencies = [
  "protocol",
  "serde",
  "serde_json",
+ "wasm-bindgen-futures",
+ "web-sys",
 ]
 
 [[package]]

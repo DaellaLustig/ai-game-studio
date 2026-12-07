@@ -276,12 +276,67 @@ impl EditorState {
     /// Carries out work the core asked for.
     fn perform(&self, effect: Effect) -> Task<Action> {
         match effect {
-            Effect::WriteClipboard(text) => iced::clipboard::write(text),
-            Effect::ReadClipboard => iced::clipboard::read().map(|text| Action(Inner::Paste(text))),
+            Effect::WriteClipboard(text) => {
+                #[cfg(target_arch = "wasm32")]
+                {
+                    Task::perform(
+                        async move {
+                            let Some(window) = web_sys::window() else {
+                                return;
+                            };
+
+                            let promise = window
+                                .navigator()
+                                .clipboard()
+                                .write_text(&text);
+
+                            let _ = wasm_bindgen_futures::JsFuture::from(promise).await;
+                        },
+                        |_| Action(Inner::Paste(None)),
+                    )
+                }
+
+                #[cfg(not(target_arch = "wasm32"))]
+                {
+                    iced::clipboard::write(text)
+                }
+            }
+
+            Effect::ReadClipboard => {
+                #[cfg(target_arch = "wasm32")]
+                {
+                    Task::perform(
+                        async {
+                            let Some(window) = web_sys::window() else {
+                                return None;
+                            };
+
+                            let promise = window
+                                .navigator()
+                                .clipboard()
+                                .read_text();
+
+                            wasm_bindgen_futures::JsFuture::from(promise)
+                                .await
+                                .ok()
+                                .and_then(|value| value.as_string())
+                        },
+                        |text| Action(Inner::Paste(text)),
+                    )
+                }
+
+                #[cfg(not(target_arch = "wasm32"))]
+                {
+                    iced::clipboard::read()
+                        .map(|text| Action(Inner::Paste(text)))
+                }
+            }
+
             Effect::FocusLinkDialog => {
                 let url = self.link_url_id.clone();
                 operation::focus(url.clone()).chain(operation::select_all(url))
             }
+
             Effect::CycleLinkFocus => self.link_dialog_tab(),
         }
     }

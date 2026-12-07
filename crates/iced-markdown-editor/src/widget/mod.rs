@@ -285,10 +285,7 @@ impl EditorState {
                                 return;
                             };
 
-                            let promise = window
-                                .navigator()
-                                .clipboard()
-                                .write_text(&text);
+                            let promise = window.navigator().clipboard().write_text(&text);
 
                             let _ = wasm_bindgen_futures::JsFuture::from(promise).await;
                         },
@@ -311,10 +308,7 @@ impl EditorState {
                                 return None;
                             };
 
-                            let promise = window
-                                .navigator()
-                                .clipboard()
-                                .read_text();
+                            let promise = window.navigator().clipboard().read_text();
 
                             wasm_bindgen_futures::JsFuture::from(promise)
                                 .await
@@ -327,8 +321,7 @@ impl EditorState {
 
                 #[cfg(not(target_arch = "wasm32"))]
                 {
-                    iced::clipboard::read()
-                        .map(|text| Action(Inner::Paste(text)))
+                    iced::clipboard::read().map(|text| Action(Inner::Paste(text)))
                 }
             }
 

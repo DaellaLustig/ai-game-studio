@@ -2,13 +2,10 @@
 
 pub use iced;
 
-use iced::widget::{
-    button, column, container, row, scrollable, text, text_input,
-};
-use iced::{Background, Border, Color, Element, Length, Task, Subscription};
-use iced_markdown_editor::{
-    markdown_editor, Action, EditorState, EditorStyle, Event, Language,
-};
+use iced::widget::{button, column, container, row, scrollable, text, text_input};
+use iced::{Background, Border, Color, Element, Length, Subscription, Task};
+use iced_markdown_editor::{Action, EditorState, EditorStyle, Event, Language, markdown_editor};
+use protocol::GameSpec;
 use serde::Deserialize;
 
 pub const MODULE_NAME: &str = "AI Game Studio";
@@ -74,6 +71,7 @@ pub struct Project {
 pub struct StudioApp {
     prompt: String,
     last_prompt: String,
+    generated_game: Option<GameSpec>,
     status: String,
     projects: Vec<Project>,
     active_project: Option<Project>,
@@ -94,6 +92,7 @@ impl Default for StudioApp {
         Self {
             prompt: String::new(),
             last_prompt: String::new(),
+            generated_game: None,
             status: String::new(),
             projects: Vec::new(),
             active_project: None,
@@ -132,6 +131,7 @@ pub enum Message {
     SelectAsset(AssetKind),
 
     ProjectsLoaded(Result<Vec<Project>, String>),
+    GameGenerated(Result<GameSpec, String>),
     ProjectCreated(Result<Project, String>),
     ProjectUpdated(Result<Project, String>),
 
@@ -163,17 +163,11 @@ pub fn subscription(state: &StudioApp) -> Subscription<Message> {
             .description_editor
             .subscription()
             .map(Message::DescriptionEditor),
-
         // Escuchamos también los eventos capturados por los widgets.
         // Es importante: text_input captura Ctrl+C y Ctrl+V.
         iced::event::listen_with(|event, _status, _window| {
-            let iced::Event::Keyboard(
-                iced::keyboard::Event::KeyPressed {
-                    key,
-                    modifiers,
-                    ..
-                },
-            ) = event
+            let iced::Event::Keyboard(iced::keyboard::Event::KeyPressed { key, modifiers, .. }) =
+                event
             else {
                 return None;
             };
@@ -211,8 +205,7 @@ pub fn update(state: &mut StudioApp, message: Message) -> Task<Message> {
             let output = state.description_editor.update(action);
 
             if output.events.contains(&Event::Changed) {
-                state.new_project_description =
-                    state.description_editor.markdown().to_string();
+                state.new_project_description = state.description_editor.markdown().to_string();
             }
 
             return output.task.map(Message::DescriptionEditor);
@@ -221,14 +214,10 @@ pub fn update(state: &mut StudioApp, message: Message) -> Task<Message> {
         // ---------------------------------------------------------------------
         // PORTAPAPELES WEB
         // ---------------------------------------------------------------------
-
         Message::WebFieldPaste => {
             #[cfg(target_arch = "wasm32")]
             {
-                return Task::perform(
-                    read_web_clipboard(),
-                    Message::WebFieldPasteText,
-                );
+                return Task::perform(read_web_clipboard(), Message::WebFieldPasteText);
             }
 
             #[cfg(not(target_arch = "wasm32"))]
@@ -254,10 +243,8 @@ pub fn update(state: &mut StudioApp, message: Message) -> Task<Message> {
         Message::WebFieldCopy => {
             #[cfg(target_arch = "wasm32")]
             {
-                return iced::advanced::widget::operate(
-                    FocusedTextInput::default(),
-                )
-                .map(Message::WebFieldCopyText);
+                return iced::advanced::widget::operate(FocusedTextInput::default())
+                    .map(Message::WebFieldCopyText);
             }
 
             #[cfg(not(target_arch = "wasm32"))]
@@ -285,7 +272,6 @@ pub fn update(state: &mut StudioApp, message: Message) -> Task<Message> {
         // ---------------------------------------------------------------------
         // CHAT
         // ---------------------------------------------------------------------
-
         Message::PromptChanged(value) => {
             state.prompt = value;
         }
@@ -294,19 +280,29 @@ pub fn update(state: &mut StudioApp, message: Message) -> Task<Message> {
             let instruction = state.prompt.trim().to_string();
 
             if !instruction.is_empty() {
-                state.last_prompt = instruction;
+                state.last_prompt = instruction.clone();
                 state.prompt.clear();
+                state.generated_game = None;
+                state.status = "Enviando instrucción a Ollama...".to_string();
 
-                state.status =
-                    "Instrucción recibida. Agentes IA pendientes de conexión."
-                        .to_string();
+                return Task::perform(generate_game(instruction), Message::GameGenerated);
             }
         }
+
+        Message::GameGenerated(result) => match result {
+            Ok(game) => {
+                state.status = format!("Videojuego generado: {}", game.title);
+                state.generated_game = Some(game);
+            }
+            Err(error) => {
+                state.status = format!("Error de generación: {error}");
+                state.generated_game = None;
+            }
+        },
 
         // ---------------------------------------------------------------------
         // PROYECTOS
         // ---------------------------------------------------------------------
-
         Message::CreateProject => {
             state.new_project_name.clear();
             state.new_project_description.clear();
@@ -325,11 +321,9 @@ pub fn update(state: &mut StudioApp, message: Message) -> Task<Message> {
             let name = state.new_project_name.trim().to_string();
 
             if name.is_empty() {
-                state.status =
-                    "El nombre del proyecto es obligatorio.".to_string();
+                state.status = "El nombre del proyecto es obligatorio.".to_string();
             } else {
-                let description =
-                    state.description_editor.markdown().to_string();
+                let description = state.description_editor.markdown().to_string();
 
                 state.new_project_description = description.clone();
 
@@ -349,8 +343,7 @@ pub fn update(state: &mut StudioApp, message: Message) -> Task<Message> {
 
         Message::SaveProject => {
             let Some(project) = state.active_project.as_ref() else {
-                state.status =
-                    "No hay ningún proyecto abierto.".to_string();
+                state.status = "No hay ningún proyecto abierto.".to_string();
 
                 return Task::none();
             };
@@ -359,11 +352,9 @@ pub fn update(state: &mut StudioApp, message: Message) -> Task<Message> {
             let name = state.new_project_name.trim().to_string();
 
             if name.is_empty() {
-                state.status =
-                    "El nombre del proyecto es obligatorio.".to_string();
+                state.status = "El nombre del proyecto es obligatorio.".to_string();
             } else {
-                let description =
-                    state.description_editor.markdown().to_string();
+                let description = state.description_editor.markdown().to_string();
 
                 state.status = "Guardando cambios...".to_string();
 
@@ -404,24 +395,19 @@ pub fn update(state: &mut StudioApp, message: Message) -> Task<Message> {
 
         Message::ProjectsLoaded(result) => match result {
             Ok(projects) => {
-                state.status = format!(
-                    "{} proyectos cargados desde SQLite.",
-                    projects.len()
-                );
+                state.status = format!("{} proyectos cargados desde SQLite.", projects.len());
 
                 state.projects = projects;
             }
 
             Err(error) => {
-                state.status =
-                    format!("Error cargando proyectos: {error}");
+                state.status = format!("Error cargando proyectos: {error}");
             }
         },
 
         Message::ProjectCreated(result) => match result {
             Ok(project) => {
-                state.status =
-                    format!("Proyecto creado: {}", project.name);
+                state.status = format!("Proyecto creado: {}", project.name);
 
                 state.active_project = Some(project.clone());
 
@@ -435,37 +421,29 @@ pub fn update(state: &mut StudioApp, message: Message) -> Task<Message> {
             }
 
             Err(error) => {
-                state.status =
-                    format!("No se pudo crear el proyecto: {error}");
+                state.status = format!("No se pudo crear el proyecto: {error}");
             }
         },
 
         Message::ProjectUpdated(result) => match result {
             Ok(project) => {
-                state.status =
-                    format!("Cambios guardados: {}", project.name);
+                state.status = format!("Cambios guardados: {}", project.name);
 
                 state.active_project = Some(project.clone());
 
-                if let Some(existing) =
-                    state.projects.iter_mut().find(|p| p.id == project.id)
-                {
+                if let Some(existing) = state.projects.iter_mut().find(|p| p.id == project.id) {
                     *existing = project;
                 }
             }
 
             Err(error) => {
-                state.status =
-                    format!("No se pudieron guardar los cambios: {error}");
+                state.status = format!("No se pudieron guardar los cambios: {error}");
             }
         },
 
         Message::SelectProject(id) => {
-            if let Some(project) =
-                state.projects.iter().find(|p| p.id == id).cloned()
-            {
-                state.status =
-                    format!("Proyecto abierto: {}", project.name);
+            if let Some(project) = state.projects.iter().find(|p| p.id == id).cloned() {
+                state.status = format!("Proyecto abierto: {}", project.name);
 
                 state.load_project_into_editor(&project);
                 state.active_project = Some(project);
@@ -520,19 +498,13 @@ impl iced::advanced::widget::Operation<Option<String>> for FocusedTextInput {
 
     fn traverse(
         &mut self,
-        operate: &mut dyn FnMut(
-            &mut dyn iced::advanced::widget::Operation<Option<String>>,
-        ),
+        operate: &mut dyn FnMut(&mut dyn iced::advanced::widget::Operation<Option<String>>),
     ) {
         operate(self);
     }
 
-    fn finish(
-        &self,
-    ) -> iced::advanced::widget::operation::Outcome<Option<String>> {
-        iced::advanced::widget::operation::Outcome::Some(
-            self.found.clone(),
-        )
+    fn finish(&self) -> iced::advanced::widget::operation::Outcome<Option<String>> {
+        iced::advanced::widget::operation::Outcome::Some(self.found.clone())
     }
 }
 
@@ -562,9 +534,7 @@ fn write_web_clipboard(text: &str) {
 fn synthesize_web_typing(text: &str) {
     let Some(canvas) = web_sys::window()
         .and_then(|window| window.document())
-        .and_then(|document| {
-            document.query_selector("canvas").ok().flatten()
-        })
+        .and_then(|document| document.query_selector("canvas").ok().flatten())
     else {
         return;
     };
@@ -582,10 +552,7 @@ fn synthesize_web_typing(text: &str) {
 
         for kind in ["keydown", "keyup"] {
             if let Ok(event) =
-                web_sys::KeyboardEvent::new_with_keyboard_event_init_dict(
-                    kind,
-                    &init,
-                )
+                web_sys::KeyboardEvent::new_with_keyboard_event_init_dict(kind, &init)
             {
                 let _ = canvas.dispatch_event(&event);
             }
@@ -600,8 +567,7 @@ impl StudioApp {
         self.new_project_genre = project.genre.clone();
         self.new_project_platform = project.platform.clone();
 
-        self.description_editor
-            .set_markdown(&project.description);
+        self.description_editor.set_markdown(&project.description);
     }
 }
 
@@ -622,21 +588,14 @@ async fn load_projects() -> Result<Vec<Project>, String> {
         return Err(format!("HTTP {}", response.status()));
     }
 
-    let body = response
-        .text()
-        .await
-        .map_err(|e| e.to_string())?;
+    let body = response.text().await.map_err(|e| e.to_string())?;
 
-    serde_json::from_str(&body)
-        .map_err(|e| e.to_string())
+    serde_json::from_str(&body).map_err(|e| e.to_string())
 }
 
 #[cfg(not(target_arch = "wasm32"))]
 async fn load_projects() -> Result<Vec<Project>, String> {
-    Err(
-        "La API del editor está disponible en el navegador WASM."
-            .into(),
-    )
+    Err("La API del editor está disponible en el navegador WASM.".into())
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -667,26 +626,14 @@ async fn create_project(
         return Err(format!("HTTP {}", response.status()));
     }
 
-    let body = response
-        .text()
-        .await
-        .map_err(|e| e.to_string())?;
+    let body = response.text().await.map_err(|e| e.to_string())?;
 
-    serde_json::from_str(&body)
-        .map_err(|e| e.to_string())
+    serde_json::from_str(&body).map_err(|e| e.to_string())
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-async fn create_project(
-    _: String,
-    _: String,
-    _: String,
-    _: String,
-) -> Result<Project, String> {
-    Err(
-        "La creación de proyectos está disponible en el navegador WASM."
-            .into(),
-    )
+async fn create_project(_: String, _: String, _: String, _: String) -> Result<Project, String> {
+    Err("La creación de proyectos está disponible en el navegador WASM.".into())
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -718,13 +665,9 @@ async fn update_project(
         return Err(format!("HTTP {}", response.status()));
     }
 
-    let body = response
-        .text()
-        .await
-        .map_err(|e| e.to_string())?;
+    let body = response.text().await.map_err(|e| e.to_string())?;
 
-    serde_json::from_str(&body)
-        .map_err(|e| e.to_string())
+    serde_json::from_str(&body).map_err(|e| e.to_string())
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -735,32 +678,58 @@ async fn update_project(
     _: String,
     _: String,
 ) -> Result<Project, String> {
-    Err(
-        "La actualización de proyectos está disponible en el navegador WASM."
-            .into(),
-    )
+    Err("La actualización de proyectos está disponible en el navegador WASM.".into())
 }
 
 // -----------------------------------------------------------------------------
 // INTERFAZ
 // -----------------------------------------------------------------------------
 
+#[cfg(target_arch = "wasm32")]
+async fn generate_game(prompt: String) -> Result<GameSpec, String> {
+    use gloo_net::http::Request;
+
+    let body = serde_json::json!({ "prompt": prompt });
+
+    let response = Request::post("/api/games/generate")
+        .header("Content-Type", "application/json")
+        .body(body.to_string())
+        .map_err(|error| error.to_string())?
+        .send()
+        .await
+        .map_err(|error| format!("No se pudo conectar con Companion: {error}"))?;
+
+    if !response.ok() {
+        let status = response.status();
+        let body = response.text().await.unwrap_or_default();
+        return Err(format!("HTTP {status}: {body}"));
+    }
+
+    let body = response.text().await.map_err(|error| error.to_string())?;
+
+    serde_json::from_str::<GameSpec>(&body)
+        .map_err(|error| format!("Respuesta GameSpec no válida: {error}"))
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+async fn generate_game(_: String) -> Result<GameSpec, String> {
+    Err("La generación está disponible desde la aplicación web WASM.".into())
+}
+
 pub fn view(state: &StudioApp) -> Element<'_, Message> {
-    let main_panel: Element<'_, Message> =
-        if state.show_project_form {
-            project_form(state)
-        } else if state.show_project_view {
-            project_workspace(state)
-        } else {
-            chat_panel(state)
-        };
+    let main_panel: Element<'_, Message> = if state.show_project_form {
+        project_form(state)
+    } else if state.show_project_view {
+        project_workspace(state)
+    } else {
+        chat_panel(state)
+    };
 
     let workspace = row![
         container(main_panel)
             .width(Length::FillPortion(6))
             .height(Length::Fill)
             .style(panel_style),
-
         container(library_panel(state))
             .width(Length::FillPortion(4))
             .height(Length::Fill)
@@ -774,13 +743,11 @@ pub fn view(state: &StudioApp) -> Element<'_, Message> {
         text("AI GAME STUDIO").size(11).color(MUTED),
         text("CREATIVE WORKSPACE").size(10).color(MUTED),
         iced::widget::Space::new().width(Length::Fill),
-        text(
-            if state.status.is_empty() {
-                "READY"
-            } else {
-                state.status.as_str()
-            }
-        )
+        text(if state.status.is_empty() {
+            "READY"
+        } else {
+            state.status.as_str()
+        })
         .size(10)
         .color(MUTED),
     ]
@@ -788,13 +755,9 @@ pub fn view(state: &StudioApp) -> Element<'_, Message> {
     .align_y(iced::Alignment::Center);
 
     container(
-        column![
-            header(state),
-            workspace,
-            container(footer).padding([8, 6]),
-        ]
-        .spacing(14)
-        .height(Length::Fill),
+        column![header(state), workspace, container(footer).padding([8, 6]),]
+            .spacing(14)
+            .height(Length::Fill),
     )
     .padding(16)
     .width(Length::Fill)
@@ -816,20 +779,15 @@ fn header(state: &StudioApp) -> Element<'_, Message> {
                 container(text("AG").size(17).color(WHITE))
                     .padding([9, 11])
                     .style(accent_badge_style),
-
                 column![
                     text("AI GAME STUDIO").size(19).color(WHITE),
-                    text("CREATE WORLDS. BUILD GAMES.")
-                        .size(9)
-                        .color(MUTED),
+                    text("CREATE WORLDS. BUILD GAMES.").size(9).color(MUTED),
                 ]
                 .spacing(2),
             ]
             .spacing(12)
             .align_y(iced::Alignment::Center),
-
             iced::widget::Space::new().width(Length::Fill),
-
             container(
                 column![
                     text("PROYECTO ACTUAL").size(9).color(MUTED),
@@ -838,7 +796,6 @@ fn header(state: &StudioApp) -> Element<'_, Message> {
                 .spacing(3),
             )
             .padding([4, 12]),
-
             button(text("Nuevo proyecto").size(12))
                 .on_press(Message::CreateProject)
                 .padding([10, 16])
@@ -853,103 +810,111 @@ fn header(state: &StudioApp) -> Element<'_, Message> {
     .into()
 }
 
+fn generation_result(state: &StudioApp) -> Element<'_, Message> {
+    let content: Element<'_, Message> = if let Some(game) = &state.generated_game {
+        let entity_count: usize = game.scenes.iter().map(|scene| scene.entities.len()).sum();
+
+        let scene_names = game
+            .scenes
+            .iter()
+            .map(|scene| format!("{} · {} entidades", scene.name, scene.entities.len()))
+            .collect::<Vec<_>>()
+            .join("\n");
+
+        column![
+            text("AI GAME STUDIO · GENERACIÓN COMPLETADA")
+                .size(10)
+                .color(ACCENT),
+            text(game.title.clone()).size(22).color(WHITE),
+            text(game.description.clone()).size(13).color(MUTED),
+            text(format!(
+                "Dimensión: {:?} · Escenas: {} · Entidades: {} · Recursos: {}",
+                game.dimension,
+                game.scenes.len(),
+                entity_count,
+                game.assets.len()
+            ))
+            .size(11)
+            .color(WHITE),
+            text("ESCENAS").size(10).color(ACCENT),
+            text(scene_names).size(12).color(WHITE),
+        ]
+        .spacing(12)
+        .into()
+    } else {
+        column![
+            text("AI GAME STUDIO").size(10).color(ACCENT),
+            text("Generando la estructura de tu videojuego...")
+                .size(13)
+                .color(WHITE),
+            text(state.status.clone()).size(11).color(MUTED),
+        ]
+        .spacing(8)
+        .into()
+    };
+
+    container(content)
+        .padding(16)
+        .width(Length::Fill)
+        .style(card_style)
+        .into()
+}
+
 fn chat_panel(state: &StudioApp) -> Element<'_, Message> {
     let welcome = column![
         text("ASISTENTE CREATIVO").size(10).color(ACCENT),
         text("¿Qué vamos a crear?").size(29).color(WHITE),
-        text(
-            "Describe tu videojuego. La IA te ayudará a construirlo paso a paso."
-        )
-        .size(13)
-        .color(MUTED),
+        text("Describe tu videojuego. La IA te ayudará a construirlo paso a paso.")
+            .size(13)
+            .color(MUTED),
     ]
     .spacing(9);
 
-    let conversation: Element<'_, Message> =
-        if state.last_prompt.is_empty() {
-            container(
-                column![
-                    container(text("AI").size(24).color(WHITE))
-                        .padding([14, 17])
-                        .style(accent_badge_style),
-
-                    text("Tu próximo videojuego empieza aquí")
-                        .size(19)
-                        .color(WHITE),
-
-                    text(
-                        "Personajes, escenarios, objetos, mecánicas y mundos completos."
-                    )
+    let conversation: Element<'_, Message> = if state.last_prompt.is_empty() {
+        container(
+            column![
+                container(text("AI").size(24).color(WHITE))
+                    .padding([14, 17])
+                    .style(accent_badge_style),
+                text("Tu próximo videojuego empieza aquí")
+                    .size(19)
+                    .color(WHITE),
+                text("Personajes, escenarios, objetos, mecánicas y mundos completos.")
                     .size(12)
                     .color(MUTED),
-
-                    text("Empieza contándome tu idea.")
-                        .size(11)
-                        .color(ACCENT),
-                ]
-                .spacing(13),
-            )
-            .padding(22)
-            .width(Length::Fill)
-            .style(card_style)
-            .into()
-        } else {
-            column![
-                text("TU INSTRUCCIÓN").size(10).color(ACCENT),
-
-                container(
-                    text(state.last_prompt.as_str())
-                        .size(14)
-                        .color(WHITE),
-                )
-                .padding(16)
-                .width(Length::Fill)
-                .style(card_style),
-
-                container(
-                    column![
-                        text("AI GAME STUDIO").size(10).color(ACCENT),
-
-                        text(
-                            "Tu instrucción está preparada para el sistema de agentes."
-                        )
-                        .size(13)
-                        .color(WHITE),
-
-                        text(
-                            "La conexión con los agentes de creación está pendiente."
-                        )
-                        .size(11)
-                        .color(MUTED),
-                    ]
-                    .spacing(8),
-                )
-                .padding(16)
-                .width(Length::Fill)
-                .style(card_style),
+                text("Empieza contándome tu idea.").size(11).color(ACCENT),
             ]
-            .spacing(14)
-            .into()
-        };
+            .spacing(13),
+        )
+        .padding(22)
+        .width(Length::Fill)
+        .style(card_style)
+        .into()
+    } else {
+        column![
+            text("TU INSTRUCCIÓN").size(10).color(ACCENT),
+            container(text(state.last_prompt.as_str()).size(14).color(WHITE),)
+                .padding(16)
+                .width(Length::Fill)
+                .style(card_style),
+            generation_result(state),
+        ]
+        .spacing(14)
+        .into()
+    };
 
     let input = container(
         column![
-            text_input(
-                "Cuéntame qué quieres crear...",
-                &state.prompt
-            )
-            .on_input(Message::PromptChanged)
-            .on_submit(Message::SubmitPrompt)
-            .padding(14)
-            .size(14),
-
+            text_input("Cuéntame qué quieres crear...", &state.prompt)
+                .on_input(Message::PromptChanged)
+                .on_submit(Message::SubmitPrompt)
+                .padding(14)
+                .size(14),
             row![
                 text("Describe tu idea en lenguaje natural")
                     .size(10)
                     .color(MUTED),
-
                 iced::widget::Space::new().width(Length::Fill),
-
                 button(text("Enviar").size(12))
                     .on_press(Message::SubmitPrompt)
                     .padding([10, 20])
@@ -966,17 +931,11 @@ fn chat_panel(state: &StudioApp) -> Element<'_, Message> {
     container(
         column![
             welcome,
-
             container(
-                scrollable(
-                    container(conversation)
-                        .width(Length::Fill)
-                        .padding([12, 4]),
-                )
-                .height(Length::Fill),
+                scrollable(container(conversation).width(Length::Fill).padding([12, 4]),)
+                    .height(Length::Fill),
             )
             .height(Length::Fill),
-
             input,
         ]
         .spacing(18)
@@ -989,49 +948,33 @@ fn chat_panel(state: &StudioApp) -> Element<'_, Message> {
 }
 
 fn project_form(state: &StudioApp) -> Element<'_, Message> {
-    let description_editor: Element<'_, Message> =
-        markdown_editor(&state.description_editor)
-            .width(Length::Fill)
-            .height(Length::Fixed(260.0))
-            .view()
-            .map(Message::DescriptionEditor);
+    let description_editor: Element<'_, Message> = markdown_editor(&state.description_editor)
+        .width(Length::Fill)
+        .height(Length::Fixed(260.0))
+        .view()
+        .map(Message::DescriptionEditor);
 
     container(
         column![
             text("NUEVO PROYECTO").size(10).color(ACCENT),
-
-            text("Vamos a crear algo nuevo")
-                .size(25)
-                .color(WHITE),
-
-            text(
-                "Define los datos iniciales. Podrás ampliarlos más adelante."
-            )
-            .size(12)
-            .color(MUTED),
-
+            text("Vamos a crear algo nuevo").size(25).color(WHITE),
+            text("Define los datos iniciales. Podrás ampliarlos más adelante.")
+                .size(12)
+                .color(MUTED),
             text("NOMBRE DEL PROYECTO").size(10).color(MUTED),
-
             text_input("Ej. Mi aventura", &state.new_project_name)
                 .on_input(Message::NewProjectNameChanged)
                 .padding(12)
                 .size(14),
-
             text("DESCRIPCIÓN").size(10).color(MUTED),
-
-            text(
-                "Puedes usar la barra del editor para dar formato al texto."
-            )
-            .size(11)
-            .color(MUTED),
-
+            text("Puedes usar la barra del editor para dar formato al texto.")
+                .size(11)
+                .color(MUTED),
             container(description_editor)
                 .width(Length::Fill)
                 .height(Length::Fixed(270.0))
                 .style(card_style),
-
             text("GÉNERO").size(10).color(MUTED),
-
             text_input(
                 "Ej. Aventura, RPG, plataformas...",
                 &state.new_project_genre,
@@ -1039,25 +982,17 @@ fn project_form(state: &StudioApp) -> Element<'_, Message> {
             .on_input(Message::NewProjectGenreChanged)
             .padding(12)
             .size(14),
-
             text("PLATAFORMA").size(10).color(MUTED),
-
-            text_input(
-                "Ej. PC, Android, iOS, Web...",
-                &state.new_project_platform,
-            )
-            .on_input(Message::NewProjectPlatformChanged)
-            .padding(12)
-            .size(14),
-
+            text_input("Ej. PC, Android, iOS, Web...", &state.new_project_platform,)
+                .on_input(Message::NewProjectPlatformChanged)
+                .padding(12)
+                .size(14),
             row![
                 button(text("Cancelar").size(12))
                     .on_press(Message::CancelCreateProject)
                     .padding([10, 16])
                     .style(button::secondary),
-
                 iced::widget::Space::new().width(Length::Fill),
-
                 button(text("Crear proyecto").size(12))
                     .on_press(Message::SaveNewProject)
                     .padding([10, 18])
@@ -1075,12 +1010,11 @@ fn project_form(state: &StudioApp) -> Element<'_, Message> {
 }
 
 fn project_workspace(state: &StudioApp) -> Element<'_, Message> {
-    let editor: Element<'_, Message> =
-        markdown_editor(&state.description_editor)
-            .width(Length::Fill)
-            .height(Length::Fixed(300.0))
-            .view()
-            .map(Message::DescriptionEditor);
+    let editor: Element<'_, Message> = markdown_editor(&state.description_editor)
+        .width(Length::Fill)
+        .height(Length::Fixed(300.0))
+        .view()
+        .map(Message::DescriptionEditor);
 
     container(
         column![
@@ -1090,49 +1024,36 @@ fn project_workspace(state: &StudioApp) -> Element<'_, Message> {
                     text("Editar proyecto").size(25).color(WHITE),
                 ]
                 .spacing(5),
-
                 iced::widget::Space::new().width(Length::Fill),
-
                 button(text("Volver al chat").size(11))
                     .on_press(Message::BackToChat)
                     .padding([9, 13])
                     .style(button::secondary),
             ]
             .align_y(iced::Alignment::Center),
-
             text("NOMBRE").size(10).color(MUTED),
-
             text_input("Nombre del proyecto", &state.new_project_name)
                 .on_input(Message::NewProjectNameChanged)
                 .padding(11),
-
             text("DESCRIPCIÓN").size(10).color(MUTED),
-
             container(editor)
                 .width(Length::Fill)
                 .height(Length::Fixed(310.0))
                 .style(card_style),
-
             text("GÉNERO").size(10).color(MUTED),
-
             text_input("Género", &state.new_project_genre)
                 .on_input(Message::NewProjectGenreChanged)
                 .padding(11),
-
             text("PLATAFORMA").size(10).color(MUTED),
-
             text_input("Plataforma", &state.new_project_platform)
                 .on_input(Message::NewProjectPlatformChanged)
                 .padding(11),
-
             row![
                 button(text("Guardar cambios").size(12))
                     .on_press(Message::SaveProject)
                     .padding([11, 18])
                     .style(button::primary),
-
                 iced::widget::Space::new().width(Length::Fill),
-
                 button(text("Volver").size(12))
                     .on_press(Message::BackToChat)
                     .padding([11, 16])
@@ -1156,19 +1077,16 @@ fn library_panel(state: &StudioApp) -> Element<'_, Message> {
             category_button(AssetKind::Environments, state.selected_asset),
         ]
         .spacing(8),
-
         row![
             category_button(AssetKind::Objects, state.selected_asset),
             category_button(AssetKind::Animations, state.selected_asset),
         ]
         .spacing(8),
-
         row![
             category_button(AssetKind::Textures, state.selected_asset),
             category_button(AssetKind::Audio, state.selected_asset),
         ]
         .spacing(8),
-
         row![
             category_button(AssetKind::Scripts, state.selected_asset),
             category_button(AssetKind::Scenes, state.selected_asset),
@@ -1177,8 +1095,10 @@ fn library_panel(state: &StudioApp) -> Element<'_, Message> {
     ]
     .spacing(8);
 
-    let project_items: Vec<Element<'_, Message>> =
-        state.projects.iter().map(|project| {
+    let project_items: Vec<Element<'_, Message>> = state
+        .projects
+        .iter()
+        .map(|project| {
             let active = state
                 .active_project
                 .as_ref()
@@ -1188,13 +1108,8 @@ fn library_panel(state: &StudioApp) -> Element<'_, Message> {
             button(
                 container(
                     row![
-                        text(project.name.as_str())
-                            .size(12)
-                            .color(WHITE),
-
-                        iced::widget::Space::new()
-                            .width(Length::Fill),
-
+                        text(project.name.as_str()).size(12).color(WHITE),
+                        iced::widget::Space::new().width(Length::Fill),
                         text(if active { "ABIERTO" } else { "ABRIR" })
                             .size(9)
                             .color(ACCENT),
@@ -1215,140 +1130,98 @@ fn library_panel(state: &StudioApp) -> Element<'_, Message> {
         })
         .collect();
 
-    let project_list: Element<'_, Message> =
-        if project_items.is_empty() {
-            container(
-                text("Todavía no tienes proyectos.")
-                    .size(11)
-                    .color(MUTED),
-            )
+    let project_list: Element<'_, Message> = if project_items.is_empty() {
+        container(text("Todavía no tienes proyectos.").size(11).color(MUTED))
             .padding(8)
             .width(Length::Fill)
             .into()
-        } else {
-            container(
-                scrollable(column(project_items).spacing(6))
-                    .height(Length::Fixed(110.0)),
-            )
+    } else {
+        container(scrollable(column(project_items).spacing(6)).height(Length::Fixed(110.0)))
             .width(Length::Fill)
             .into()
-        };
+    };
 
-    let projects_section = column![
-        text("PROYECTOS").size(10).color(MUTED),
-        project_list,
-    ]
-    .spacing(8);
+    let projects_section =
+        column![text("PROYECTOS").size(10).color(MUTED), project_list,].spacing(8);
 
-    let content: Element<'_, Message> =
-        match state.selected_asset {
-            Some(asset) => column![
-                row![
-                    text(asset.title()).size(20).color(WHITE),
-
-                    iced::widget::Space::new()
-                        .width(Length::Fill),
-
-                    text(asset.code()).size(10).color(ACCENT),
-                ]
-                .align_y(iced::Alignment::Center),
-
-                container(
-                    column![
-                        container(text(asset.code()).size(30).color(ACCENT))
-                            .padding(20)
-                            .style(accent_badge_style),
-
-                        text("Todavía no hay recursos")
-                            .size(16)
-                            .color(WHITE),
-
-                        text(
-                            "Los elementos que creemos aparecerán aquí con su miniatura y sus detalles."
-                        )
-                        .size(12)
-                        .color(MUTED),
-                    ]
-                    .spacing(14)
-                    .align_x(iced::Alignment::Center),
-                )
-                .width(Length::Fill)
-                .height(Length::Fill)
-                .center_x(Length::Fill)
-                .center_y(Length::Fill)
-                .style(card_style),
+    let content: Element<'_, Message> = match state.selected_asset {
+        Some(asset) => column![
+            row![
+                text(asset.title()).size(20).color(WHITE),
+                iced::widget::Space::new().width(Length::Fill),
+                text(asset.code()).size(10).color(ACCENT),
             ]
-            .spacing(16)
-            .into(),
+            .align_y(iced::Alignment::Center),
+            container(
+                column![
+                    container(text(asset.code()).size(30).color(ACCENT))
+                        .padding(20)
+                        .style(accent_badge_style),
+                    text("Todavía no hay recursos").size(16).color(WHITE),
+                    text(
+                        "Los elementos que creemos aparecerán aquí con su miniatura y sus detalles."
+                    )
+                    .size(12)
+                    .color(MUTED),
+                ]
+                .spacing(14)
+                .align_x(iced::Alignment::Center),
+            )
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .center_x(Length::Fill)
+            .center_y(Length::Fill)
+            .style(card_style),
+        ]
+        .spacing(16)
+        .into(),
 
-            None => column![
-                container(text("LIBRARY").size(11).color(ACCENT))
-                    .padding([8, 12])
-                    .style(accent_badge_style),
-
-                text("Tu biblioteca creativa")
-                    .size(20)
-                    .color(WHITE),
-
-                text(
-                    "Aquí encontrarás todo lo que construyas con AI Game Studio."
-                )
+        None => column![
+            container(text("LIBRARY").size(11).color(ACCENT))
+                .padding([8, 12])
+                .style(accent_badge_style),
+            text("Tu biblioteca creativa").size(20).color(WHITE),
+            text("Aquí encontrarás todo lo que construyas con AI Game Studio.")
                 .size(12)
                 .color(MUTED),
-
-                container(
-                    column![
-                        text("AÚN NO HAY RECURSOS")
-                            .size(11)
-                            .color(WHITE),
-
-                        text(
-                            "Selecciona una categoría para explorar tu biblioteca."
-                        )
+            container(
+                column![
+                    text("AÚN NO HAY RECURSOS").size(11).color(WHITE),
+                    text("Selecciona una categoría para explorar tu biblioteca.")
                         .size(12)
                         .color(MUTED),
-                    ]
-                    .spacing(10)
-                    .align_x(iced::Alignment::Center),
-                )
-                .width(Length::Fill)
-                .height(Length::Fill)
-                .center_x(Length::Fill)
-                .center_y(Length::Fill)
-                .style(card_style),
-            ]
-            .spacing(14)
-            .into(),
-        };
+                ]
+                .spacing(10)
+                .align_x(iced::Alignment::Center),
+            )
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .center_x(Length::Fill)
+            .center_y(Length::Fill)
+            .style(card_style),
+        ]
+        .spacing(14)
+        .into(),
+    };
 
     container(
         column![
             row![
                 column![
                     text("MI BIBLIOTECA").size(17).color(WHITE),
-                    text("Tus recursos y creaciones")
-                        .size(11)
-                        .color(MUTED),
+                    text("Tus recursos y creaciones").size(11).color(MUTED),
                 ]
                 .spacing(4),
-
                 iced::widget::Space::new().width(Length::Fill),
-
                 text(format!("{} PROYECTOS", state.projects.len()))
                     .size(9)
                     .color(ACCENT),
             ]
             .align_y(iced::Alignment::Center),
-
             projects_section,
-
             text("CATEGORÍAS").size(10).color(MUTED),
-
             categories,
-
-            container(content)
-                .width(Length::Fill)
-                .height(Length::Fill),
+            container(content).width(Length::Fill).height(Length::Fill),
         ]
         .spacing(16)
         .height(Length::Fill),
@@ -1359,17 +1232,13 @@ fn library_panel(state: &StudioApp) -> Element<'_, Message> {
     .into()
 }
 
-fn category_button(
-    asset: AssetKind,
-    selected: Option<AssetKind>,
-) -> Element<'static, Message> {
+fn category_button(asset: AssetKind, selected: Option<AssetKind>) -> Element<'static, Message> {
     let active = selected == Some(asset);
 
     let label = column![
         text(asset.code())
             .size(9)
             .color(if active { WHITE } else { ACCENT }),
-
         text(asset.title())
             .size(11)
             .color(if active { WHITE } else { MUTED }),

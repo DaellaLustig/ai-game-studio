@@ -33,20 +33,14 @@ fn setup(mut commands: Commands) {
 
     // Suelo.
     commands.spawn((
-        Sprite::from_color(
-            Color::srgb(0.10, 0.13, 0.21),
-            Vec2::new(900.0, 480.0),
-        ),
+        Sprite::from_color(Color::srgb(0.10, 0.13, 0.21), Vec2::new(900.0, 480.0)),
         Transform::from_xyz(0.0, 0.0, 0.0),
     ));
 
     // Personaje.
     commands.spawn((
         Player,
-        Sprite::from_color(
-            Color::srgb(0.35, 0.75, 1.0),
-            Vec2::new(42.0, 52.0),
-        ),
+        Sprite::from_color(Color::srgb(0.35, 0.75, 1.0), Vec2::new(42.0, 52.0)),
         Transform::from_xyz(-300.0, 0.0, 2.0),
     ));
 
@@ -61,10 +55,7 @@ fn setup(mut commands: Commands) {
     for position in positions {
         commands.spawn((
             Collectible,
-            Sprite::from_color(
-                Color::srgb(1.0, 0.75, 0.20),
-                Vec2::splat(25.0),
-            ),
+            Sprite::from_color(Color::srgb(1.0, 0.75, 0.20), Vec2::splat(25.0)),
             Transform::from_translation(position),
         ));
     }
@@ -77,44 +68,32 @@ fn move_player(
 ) {
     let mut direction = Vec2::ZERO;
 
-    if keyboard.pressed(KeyCode::ArrowLeft)
-        || keyboard.pressed(KeyCode::KeyA)
-    {
+    if keyboard.pressed(KeyCode::ArrowLeft) || keyboard.pressed(KeyCode::KeyA) {
         direction.x -= 1.0;
     }
 
-    if keyboard.pressed(KeyCode::ArrowRight)
-        || keyboard.pressed(KeyCode::KeyD)
-    {
+    if keyboard.pressed(KeyCode::ArrowRight) || keyboard.pressed(KeyCode::KeyD) {
         direction.x += 1.0;
     }
 
-    if keyboard.pressed(KeyCode::ArrowUp)
-        || keyboard.pressed(KeyCode::KeyW)
-    {
+    if keyboard.pressed(KeyCode::ArrowUp) || keyboard.pressed(KeyCode::KeyW) {
         direction.y += 1.0;
     }
 
-    if keyboard.pressed(KeyCode::ArrowDown)
-        || keyboard.pressed(KeyCode::KeyS)
-    {
+    if keyboard.pressed(KeyCode::ArrowDown) || keyboard.pressed(KeyCode::KeyS) {
         direction.y -= 1.0;
     }
 
     let direction = direction.normalize_or_zero();
 
     for mut transform in &mut player_query {
-        transform.translation.x +=
-            direction.x * PLAYER_SPEED * time.delta_secs();
+        transform.translation.x += direction.x * PLAYER_SPEED * time.delta_secs();
 
-        transform.translation.y +=
-            direction.y * PLAYER_SPEED * time.delta_secs();
+        transform.translation.y += direction.y * PLAYER_SPEED * time.delta_secs();
 
-        transform.translation.x = transform.translation.x
-            .clamp(-WORLD_LIMIT_X, WORLD_LIMIT_X);
+        transform.translation.x = transform.translation.x.clamp(-WORLD_LIMIT_X, WORLD_LIMIT_X);
 
-        transform.translation.y = transform.translation.y
-            .clamp(-WORLD_LIMIT_Y, WORLD_LIMIT_Y);
+        transform.translation.y = transform.translation.y.clamp(-WORLD_LIMIT_Y, WORLD_LIMIT_Y);
     }
 }
 

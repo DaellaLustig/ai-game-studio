@@ -1,9 +1,10 @@
+mod ai;
+
 use axum::{
+    Json, Router,
     extract::{Path, State},
     http::StatusCode,
     routing::get,
-    Json,
-    Router,
 };
 use serde::{Deserialize, Serialize};
 use sqlx::{Row, SqlitePool};
@@ -14,10 +15,18 @@ use uuid::Uuid;
 
 const ADDRESS: &str = "127.0.0.1:8080";
 
+// -----------------------------------------------------------------------------
+// ESTADO DE LA APLICACIÓN
+// -----------------------------------------------------------------------------
+
 #[derive(Clone)]
 struct AppState {
     db: SqlitePool,
 }
+
+// -----------------------------------------------------------------------------
+// MODELOS DE PROYECTOS
+// -----------------------------------------------------------------------------
 
 #[derive(Debug, Clone, Serialize)]
 struct Project {
@@ -50,6 +59,10 @@ fn project_from_row(row: sqlx::sqlite::SqliteRow) -> Project {
     }
 }
 
+// -----------------------------------------------------------------------------
+// ERRORES
+// -----------------------------------------------------------------------------
+
 fn database_error(error: sqlx::Error) -> (StatusCode, String) {
     eprintln!("Database error: {error}");
 
@@ -62,19 +75,21 @@ fn database_error(error: sqlx::Error) -> (StatusCode, String) {
 fn parse_id(id: &str) -> Result<String, (StatusCode, String)> {
     Uuid::parse_str(id)
         .map(|uuid| uuid.to_string())
-        .map_err(|_| {
-            (
-                StatusCode::BAD_REQUEST,
-                "ID de proyecto no válido".into(),
-            )
-        })
+        .map_err(|_| (StatusCode::BAD_REQUEST, "ID de proyecto no válido".into()))
 }
+
+// -----------------------------------------------------------------------------
+// HEALTH CHECK
+// -----------------------------------------------------------------------------
 
 async fn health() -> &'static str {
     "AI Game Studio Companion: OK"
 }
 
+// -----------------------------------------------------------------------------
+// LISTAR PROYECTOS
 // GET /api/projects
+// -----------------------------------------------------------------------------
 
 async fn list_projects(
     State(state): State<AppState>,
@@ -85,20 +100,21 @@ async fn list_projects(
                created_at, updated_at
         FROM projects
         ORDER BY updated_at DESC
-        "#
+        "#,
     )
     .fetch_all(&state.db)
     .await
     .map_err(database_error)?;
 
-    let projects = rows.into_iter()
-        .map(project_from_row)
-        .collect();
+    let projects = rows.into_iter().map(project_from_row).collect();
 
     Ok(Json(projects))
 }
 
+// -----------------------------------------------------------------------------
+// CREAR PROYECTO
 // POST /api/projects
+// -----------------------------------------------------------------------------
 
 async fn create_project(
     State(state): State<AppState>,
@@ -130,7 +146,7 @@ async fn create_project(
         )
         RETURNING id, name, description, genre, platform,
                   created_at, updated_at
-        "#
+        "#,
     )
     .bind(&id)
     .bind(name)
@@ -141,13 +157,13 @@ async fn create_project(
     .await
     .map_err(database_error)?;
 
-    Ok((
-        StatusCode::CREATED,
-        Json(project_from_row(row)),
-    ))
+    Ok((StatusCode::CREATED, Json(project_from_row(row))))
 }
 
+// -----------------------------------------------------------------------------
+// OBTENER PROYECTO
 // GET /api/projects/:id
+// -----------------------------------------------------------------------------
 
 async fn get_project(
     State(state): State<AppState>,
@@ -161,7 +177,7 @@ async fn get_project(
                created_at, updated_at
         FROM projects
         WHERE id = ?
-        "#
+        "#,
     )
     .bind(id)
     .fetch_optional(&state.db)
@@ -170,14 +186,14 @@ async fn get_project(
 
     match row {
         Some(row) => Ok(Json(project_from_row(row))),
-        None => Err((
-            StatusCode::NOT_FOUND,
-            "Proyecto no encontrado".into(),
-        )),
+        None => Err((StatusCode::NOT_FOUND, "Proyecto no encontrado".into())),
     }
 }
 
+// -----------------------------------------------------------------------------
+// ACTUALIZAR PROYECTO
 // PUT /api/projects/:id
+// -----------------------------------------------------------------------------
 
 async fn update_project(
     State(state): State<AppState>,
@@ -206,7 +222,7 @@ async fn update_project(
         WHERE id = ?
         RETURNING id, name, description, genre, platform,
                   created_at, updated_at
-        "#
+        "#,
     )
     .bind(name)
     .bind(input.description.unwrap_or_default())
@@ -219,14 +235,14 @@ async fn update_project(
 
     match row {
         Some(row) => Ok(Json(project_from_row(row))),
-        None => Err((
-            StatusCode::NOT_FOUND,
-            "Proyecto no encontrado".into(),
-        )),
+        None => Err((StatusCode::NOT_FOUND, "Proyecto no encontrado".into())),
     }
 }
 
+// -----------------------------------------------------------------------------
+// ELIMINAR PROYECTO
 // DELETE /api/projects/:id
+// -----------------------------------------------------------------------------
 
 async fn delete_project(
     State(state): State<AppState>,
@@ -234,23 +250,22 @@ async fn delete_project(
 ) -> Result<StatusCode, (StatusCode, String)> {
     let id = parse_id(&id)?;
 
-    let result = sqlx::query(
-        "DELETE FROM projects WHERE id = ?"
-    )
-    .bind(id)
-    .execute(&state.db)
-    .await
-    .map_err(database_error)?;
+    let result = sqlx::query("DELETE FROM projects WHERE id = ?")
+        .bind(id)
+        .execute(&state.db)
+        .await
+        .map_err(database_error)?;
 
     if result.rows_affected() == 0 {
-        return Err((
-            StatusCode::NOT_FOUND,
-            "Proyecto no encontrado".into(),
-        ));
+        return Err((StatusCode::NOT_FOUND, "Proyecto no encontrado".into()));
     }
 
     Ok(StatusCode::NO_CONTENT)
 }
+
+// -----------------------------------------------------------------------------
+// SERVIDOR
+// -----------------------------------------------------------------------------
 
 async fn serve() -> Result<(), Box<dyn std::error::Error>> {
     let db = companion::init_database().await?;
@@ -267,27 +282,38 @@ async fn serve() -> Result<(), Box<dyn std::error::Error>> {
         return Err(format!(
             "No se encuentra {}. Ejecuta trunk build --release en crates/studio.",
             index_file.display()
-        ).into());
+        )
+        .into());
     }
 
-    let static_files =
-        ServeDir::new(&dist_dir)
-            .not_found_service(ServeFile::new(index_file));
+    let static_files = ServeDir::new(&dist_dir).not_found_service(ServeFile::new(index_file));
+
+    // -------------------------------------------------------------------------
+    // RUTAS API
+    // -------------------------------------------------------------------------
 
     let app = Router::new()
+        // Estado del servidor.
         .route("/api/health", get(health))
-        .route(
-            "/api/projects",
-            get(list_projects).post(create_project),
-        )
+        // Gestión de proyectos.
+        .route("/api/projects", get(list_projects).post(create_project))
         .route(
             "/api/projects/{id}",
-            get(get_project)
-                .put(update_project)
-                .delete(delete_project),
+            get(get_project).put(update_project).delete(delete_project),
         )
+        // Generación de videojuegos mediante IA.
+        .route(
+            "/api/games/generate",
+            axum::routing::post(ai::generate_game),
+        )
+        // Estado compartido.
         .with_state(state)
+        // Aplicación web.
         .fallback_service(static_files);
+
+    // -------------------------------------------------------------------------
+    // INICIO DEL SERVIDOR
+    // -------------------------------------------------------------------------
 
     let listener = TcpListener::bind(ADDRESS).await?;
 
@@ -318,8 +344,7 @@ async fn serve() -> Result<(), Box<dyn std::error::Error>> {
            \ \        `"""             """      --
             `.`.                 --'
               `.`-._        _,             ,-     __,-
-                 `-.`.
-        --'         `;
+                `-.`.
 
     =================================================
                         ZIRUKATA
@@ -332,6 +357,7 @@ async fn serve() -> Result<(), Box<dyn std::error::Error>> {
     API:      http://localhost:8080/api/health
 
     Base de datos: SQLite + WAL
+    Proveedor IA: Ollama
     Desarrollado por ZIRUKATA
     "#
     );
@@ -340,6 +366,10 @@ async fn serve() -> Result<(), Box<dyn std::error::Error>> {
 
     Ok(())
 }
+
+// -----------------------------------------------------------------------------
+// MAIN
+// -----------------------------------------------------------------------------
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {

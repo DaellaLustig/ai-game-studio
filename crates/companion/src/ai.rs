@@ -1,7 +1,5 @@
-//! Integración de proveedores de IA para AI Game Studio.
-//!
-//! Ollama interpreta la petición mediante una respuesta compacta.
-//! Rust construye el GameSpec completo y coherente.
+//! Generación estructurada de videojuegos para AI Game Studio.
+//! Ollama interpreta la petición y Rust construye el GameSpec.
 
 use axum::{Json, http::StatusCode};
 use models::{
@@ -11,7 +9,7 @@ use protocol::{
     AssetKind, AssetSpec, AssetStatus, ComponentSpec, ControlBinding, EntitySpec, GameDimension,
     GameSpec, MechanicSpec, SceneSpec, TransformSpec, Vec3Spec,
 };
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{future::Future, pin::Pin};
 
@@ -28,7 +26,7 @@ pub struct OllamaProvider {
     model: String,
 }
 
-#[derive(Serialize)]
+#[derive(serde::Serialize)]
 struct OllamaRequest {
     model: String,
     system: String,
@@ -94,11 +92,9 @@ impl ModelProvider for OllamaProvider {
                 }),
             };
 
-            let url = format!("{}/api/generate", self.endpoint);
-
             let response = self
                 .client
-                .post(url)
+                .post(format!("{}/api/generate", self.endpoint))
                 .json(&payload)
                 .send()
                 .await
@@ -148,48 +144,26 @@ struct GameBrief {
     genre: String,
 
     #[serde(default)]
-    dimension: String,
-
-    #[serde(default)]
     player: String,
 
     #[serde(default)]
     environment: String,
 }
 
-// -----------------------------------------------------------------------------
-// ESQUEMA JSON COMPACTO
-// -----------------------------------------------------------------------------
-
 fn game_brief_schema() -> Value {
     json!({
         "type": "object",
         "properties": {
-            "title": {
-                "type": "string"
-            },
-            "description": {
-                "type": "string"
-            },
-            "genre": {
-                "type": "string"
-            },
-            "dimension": {
-                "type": "string",
-                "enum": ["two_d", "three_d"]
-            },
-            "player": {
-                "type": "string"
-            },
-            "environment": {
-                "type": "string"
-            }
+            "title": { "type": "string" },
+            "description": { "type": "string" },
+            "genre": { "type": "string" },
+            "player": { "type": "string" },
+            "environment": { "type": "string" }
         },
         "required": [
             "title",
             "description",
             "genre",
-            "dimension",
             "player",
             "environment"
         ],
@@ -198,7 +172,7 @@ fn game_brief_schema() -> Value {
 }
 
 // -----------------------------------------------------------------------------
-// GENERACIÓN DE VIDEOJUEGOS
+// ENDPOINT
 // -----------------------------------------------------------------------------
 
 #[derive(Debug, Deserialize)]
@@ -225,22 +199,20 @@ Eres el diseñador de videojuegos de AI Game Studio.
 
 Analiza la petición y devuelve exclusivamente un objeto JSON.
 
-Campos obligatorios:
-- title: título corto.
-- description: descripción breve, máximo 25 palabras.
-- genre: género del videojuego.
-- dimension: two_d o three_d.
+Campos:
+- title: título corto y creativo.
+- description: descripción breve del videojuego.
+- genre: género.
 - player: personaje principal.
 - environment: escenario principal.
 
-REGLAS:
+Reglas:
 - No incluyas arrays.
 - No incluyas mecánicas.
 - No incluyas objetos.
 - No incluyas escenas.
 - No incluyas explicaciones.
 - No inventes elementos que contradigan la petición.
-- Sé breve.
 - Respeta exactamente el esquema JSON.
 "#;
 
@@ -256,7 +228,7 @@ REGLAS:
 
         (
             StatusCode::UNPROCESSABLE_ENTITY,
-            format!("No se pudo interpretar la descripción del juego: {error}"),
+            format!("No se pudo interpretar la descripción: {error}"),
         )
     })?;
 
@@ -278,45 +250,55 @@ REGLAS:
 }
 
 // -----------------------------------------------------------------------------
-// CONSTRUCCIÓN DEL PROYECTO EN RUST
+// CONSTRUCCIÓN DEL GAME SPEC
 // -----------------------------------------------------------------------------
 
 fn build_game_spec(mut brief: GameBrief, original_prompt: &str) -> GameSpec {
-    let prompt_lower = original_prompt.to_lowercase();
+    let prompt = original_prompt.to_lowercase();
 
-    if brief.title.trim().is_empty() {
-        brief.title = "Nueva aventura".into();
+    let dimension = infer_dimension(&prompt);
+
+    if brief.genre.trim().is_empty() || brief.genre.eq_ignore_ascii_case("desconocido") {
+        brief.genre = infer_genre(&prompt);
     }
 
-    if brief.description.trim().is_empty() {
+    let detected_player = infer_player(&prompt);
+
+    if detected_player != "Jugador" {
+        brief.player = detected_player;
+    } else if brief.player.trim().is_empty() || brief.player.eq_ignore_ascii_case("desconocido") {
+        brief.player = "Jugador".into();
+    }
+
+    let detected_environment = infer_environment(&prompt);
+
+    if detected_environment != "Escenario principal" {
+        brief.environment = detected_environment;
+    } else if brief.environment.trim().is_empty()
+        || brief.environment.eq_ignore_ascii_case("desconocido")
+        || brief.environment.to_lowercase().contains("aventura 2d")
+    {
+        brief.environment = "Escenario principal".into();
+    }
+
+    if brief.description.trim().is_empty() || brief.description.eq_ignore_ascii_case("desconocido")
+    {
         brief.description = original_prompt.to_string();
     }
 
-    if brief.genre.trim().is_empty() {
-        brief.genre = "adventure".into();
+    let invalid_title = brief.title.trim().is_empty()
+        || brief.title.eq_ignore_ascii_case("desconocido")
+        || brief.title.eq_ignore_ascii_case("unknown")
+        || brief.title.eq_ignore_ascii_case("untitled");
+
+    if invalid_title {
+        brief.title = infer_title(&prompt, &brief.environment);
     }
-
-    if brief.player.trim().is_empty() {
-        brief.player = infer_player(&prompt_lower);
-    }
-
-    if brief.environment.trim().is_empty() {
-        brief.environment = infer_environment(&prompt_lower);
-    }
-
-    let dimension = if brief.dimension.to_lowercase().contains("3d") || brief.dimension == "three_d"
-    {
-        GameDimension::ThreeD
-    } else {
-        GameDimension::TwoD
-    };
-
-    let mut objects = infer_requested_objects(&prompt_lower);
 
     let mut assets = Vec::new();
     let mut entities = Vec::new();
 
-    // PERSONAJE PRINCIPAL
+    // PERSONAJE
 
     let player_asset_id = "asset_player".to_string();
 
@@ -325,7 +307,7 @@ fn build_game_spec(mut brief: GameBrief, original_prompt: &str) -> GameSpec {
         name: brief.player.clone(),
         kind: AssetKind::Character,
         prompt: format!(
-            "Diseño de personaje para videojuego: {}. Género: {}.",
+            "Personaje de videojuego: {}. Estilo: {}.",
             brief.player, brief.genre
         ),
         uri: None,
@@ -341,7 +323,7 @@ fn build_game_spec(mut brief: GameBrief, original_prompt: &str) -> GameSpec {
         0.0,
     ));
 
-    // ESCENARIO PRINCIPAL
+    // ESCENARIO
 
     let environment_asset_id = "asset_environment".to_string();
 
@@ -350,7 +332,7 @@ fn build_game_spec(mut brief: GameBrief, original_prompt: &str) -> GameSpec {
         name: brief.environment.clone(),
         kind: AssetKind::Environment,
         prompt: format!(
-            "Escenario para videojuego: {}. Género: {}.",
+            "Escenario de videojuego: {}. Estilo: {}.",
             brief.environment, brief.genre
         ),
         uri: None,
@@ -366,11 +348,14 @@ fn build_game_spec(mut brief: GameBrief, original_prompt: &str) -> GameSpec {
         -2.0,
     ));
 
-    // OBJETOS INTERACTIVOS
+    // OBJETOS Y DISTRIBUCIÓN ESPACIAL
+
+    let objects = infer_requested_objects(&prompt);
 
     let mut object_index = 0usize;
+    let mut crystal_index = 0usize;
 
-    for object in objects.drain(..) {
+    for object in objects {
         for index in 0..object.quantity {
             object_index += 1;
 
@@ -395,7 +380,33 @@ fn build_game_spec(mut brief: GameBrief, original_prompt: &str) -> GameSpec {
                 status: AssetStatus::Planned,
             });
 
-            let x = -1.0 + object_index as f32 * 1.5;
+            let (x, y) = match object.entity_type.as_str() {
+                "key" => (-1.2 + index as f32 * 0.8, 0.0),
+
+                "crystal" => {
+                    let i = crystal_index;
+                    crystal_index += 1;
+
+                    let y = if i % 2 == 0 { 0.35 } else { 0.9 };
+                    (0.8 + i as f32 * 1.6, y)
+                }
+
+                "door" => (5.4 + index as f32 * 1.2, 0.0),
+
+                "coin" => {
+                    let column = (index % 4) as f32;
+                    let row = (index / 4) as f32;
+                    (column * 1.4, 0.5 + row * 1.2)
+                }
+
+                "chest" => (2.0 + index as f32 * 1.5, 0.0),
+
+                _ => {
+                    let column = (object_index % 4) as f32;
+                    let row = (object_index / 4) as f32;
+                    (column * 1.5, row * 1.2)
+                }
+            };
 
             entities.push(make_entity(
                 &entity_id,
@@ -403,31 +414,35 @@ fn build_game_spec(mut brief: GameBrief, original_prompt: &str) -> GameSpec {
                 &object.entity_type,
                 &asset_id,
                 x,
-                0.0,
+                y,
             ));
         }
     }
 
     // MECÁNICAS
 
-    let mechanics = vec![
+    let crystal_count = entities
+        .iter()
+        .filter(|entity| entity.entity_type == "crystal")
+        .count();
+
+    let has_key = entities.iter().any(|entity| entity.entity_type == "key");
+
+    let has_door = entities.iter().any(|entity| entity.entity_type == "door");
+
+    let mut mechanics = vec![
         MechanicSpec {
             id: "mechanic_movement".into(),
             name: "Movimiento del jugador".into(),
             description: "El jugador puede desplazarse por el escenario.".into(),
             rules: json!({
-                "actions": [
-                    "move_left",
-                    "move_right",
-                    "jump"
-                ]
+                "actions": ["move_left", "move_right", "move_up", "move_down"]
             }),
         },
         MechanicSpec {
             id: "mechanic_interaction".into(),
             name: "Interacción con objetos".into(),
-            description:
-                "El jugador puede recoger objetos e interactuar con elementos del escenario.".into(),
+            description: "El jugador recoge objetos al acercarse a ellos.".into(),
             rules: json!({
                 "interaction": "proximity",
                 "collectible_objects": true
@@ -435,7 +450,21 @@ fn build_game_spec(mut brief: GameBrief, original_prompt: &str) -> GameSpec {
         },
     ];
 
-    // ESCENA PRINCIPAL
+    if has_door {
+        mechanics.push(MechanicSpec {
+            id: "mechanic_level_completion".into(),
+            name: "Completar el nivel".into(),
+            description: "El jugador debe cumplir los objetivos para abrir la puerta.".into(),
+            rules: json!({
+                "requires_key": has_key,
+                "required_crystals": crystal_count,
+                "door_interaction": "press_e",
+                "win_condition": "open_door"
+            }),
+        });
+    }
+
+    // ESCENA
 
     let scene = SceneSpec {
         id: "scene_main".into(),
@@ -460,22 +489,27 @@ fn build_game_spec(mut brief: GameBrief, original_prompt: &str) -> GameSpec {
             ControlBinding {
                 action: "move_left".into(),
                 input: "A / ArrowLeft".into(),
-                description: "Mover al personaje a la izquierda.".into(),
+                description: "Mover a la izquierda.".into(),
             },
             ControlBinding {
                 action: "move_right".into(),
                 input: "D / ArrowRight".into(),
-                description: "Mover al personaje a la derecha.".into(),
+                description: "Mover a la derecha.".into(),
             },
             ControlBinding {
-                action: "jump".into(),
-                input: "Space".into(),
-                description: "Saltar.".into(),
+                action: "move_up".into(),
+                input: "W / ArrowUp".into(),
+                description: "Mover hacia arriba.".into(),
+            },
+            ControlBinding {
+                action: "move_down".into(),
+                input: "S / ArrowDown".into(),
+                description: "Mover hacia abajo.".into(),
             },
             ControlBinding {
                 action: "interact".into(),
                 input: "E".into(),
-                description: "Interactuar o recoger objetos.".into(),
+                description: "Interactuar con la puerta.".into(),
             },
         ],
         mechanics,
@@ -485,7 +519,105 @@ fn build_game_spec(mut brief: GameBrief, original_prompt: &str) -> GameSpec {
 }
 
 // -----------------------------------------------------------------------------
-// IDENTIFICACIÓN DE OBJETOS SOLICITADOS
+// INFERENCIAS
+// -----------------------------------------------------------------------------
+
+fn infer_dimension(prompt: &str) -> GameDimension {
+    let asks_3d = [
+        "3d",
+        "3-d",
+        "tres dimensiones",
+        "tridimensional",
+        "tridimensionales",
+    ]
+    .iter()
+    .any(|term| prompt.contains(term));
+
+    let asks_2d = [
+        "2d",
+        "2-d",
+        "dos dimensiones",
+        "bidimensional",
+        "bidimensionales",
+    ]
+    .iter()
+    .any(|term| prompt.contains(term));
+
+    if asks_3d && !asks_2d {
+        GameDimension::ThreeD
+    } else {
+        GameDimension::TwoD
+    }
+}
+
+fn infer_genre(prompt: &str) -> String {
+    if prompt.contains("plataformas") {
+        "platformer".into()
+    } else if prompt.contains("rol") || prompt.contains("rpg") {
+        "rpg".into()
+    } else if prompt.contains("puzzle") || prompt.contains("rompecabezas") {
+        "puzzle".into()
+    } else if prompt.contains("terror") {
+        "horror".into()
+    } else if prompt.contains("acción") || prompt.contains("accion") {
+        "action".into()
+    } else {
+        "adventure".into()
+    }
+}
+
+fn infer_title(prompt: &str, environment: &str) -> String {
+    if environment != "Escenario principal" {
+        format!("Aventura en {}", environment.to_lowercase())
+    } else if prompt.contains("cristal") {
+        "El misterio de los cristales".into()
+    } else {
+        "Nueva aventura".into()
+    }
+}
+
+fn infer_player(prompt: &str) -> String {
+    if prompt.contains("exploradora") {
+        "Exploradora".into()
+    } else if prompt.contains("explorador") {
+        "Explorador".into()
+    } else if prompt.contains("caballera") {
+        "Caballera".into()
+    } else if prompt.contains("caballero") {
+        "Caballero".into()
+    } else if prompt.contains("maga") {
+        "Maga".into()
+    } else if prompt.contains("mago") {
+        "Mago".into()
+    } else if prompt.contains("princesa") {
+        "Princesa".into()
+    } else if prompt.contains("robot") {
+        "Robot".into()
+    } else {
+        "Jugador".into()
+    }
+}
+
+fn infer_environment(prompt: &str) -> String {
+    if contains_any(prompt, &["bosque", "bosques"]) {
+        "Bosque".into()
+    } else if prompt.contains("desierto") {
+        "Desierto".into()
+    } else if prompt.contains("castillo") {
+        "Castillo".into()
+    } else if contains_any(prompt, &["caverna", "cavernas", "cueva", "cuevas"]) {
+        "Caverna".into()
+    } else if prompt.contains("espacio") {
+        "Espacio".into()
+    } else if prompt.contains("fantasía") || prompt.contains("fantasia") {
+        "Mundo de fantasía".into()
+    } else {
+        "Escenario principal".into()
+    }
+}
+
+// -----------------------------------------------------------------------------
+// OBJETOS SOLICITADOS
 // -----------------------------------------------------------------------------
 
 struct RequestedObject {
@@ -497,54 +629,31 @@ struct RequestedObject {
 fn infer_requested_objects(prompt: &str) -> Vec<RequestedObject> {
     let mut objects = Vec::new();
 
-    if contains_any(prompt, &["llave", "llaves"]) {
-        objects.push(RequestedObject {
-            name: "Llave".into(),
-            entity_type: "key".into(),
-            quantity: requested_quantity(prompt, &["llave", "llaves"]),
-        });
-    }
+    let definitions = [
+        (&["llave", "llaves"][..], "Llave", "key"),
+        (&["cristal", "cristales"][..], "Cristal", "crystal"),
+        (&["puerta", "puertas"][..], "Puerta", "door"),
+        (&["moneda", "monedas"][..], "Moneda", "coin"),
+        (&["cofre", "cofres"][..], "Cofre", "chest"),
+    ];
 
-    if contains_any(prompt, &["cristal", "cristales"]) {
-        objects.push(RequestedObject {
-            name: "Cristal".into(),
-            entity_type: "crystal".into(),
-            quantity: requested_quantity(prompt, &["cristal", "cristales"]),
-        });
-    }
-
-    if contains_any(prompt, &["puerta", "puertas"]) {
-        objects.push(RequestedObject {
-            name: "Puerta".into(),
-            entity_type: "door".into(),
-            quantity: requested_quantity(prompt, &["puerta", "puertas"]),
-        });
-    }
-
-    if contains_any(prompt, &["moneda", "monedas"]) {
-        objects.push(RequestedObject {
-            name: "Moneda".into(),
-            entity_type: "coin".into(),
-            quantity: requested_quantity(prompt, &["moneda", "monedas"]),
-        });
-    }
-
-    if contains_any(prompt, &["cofre", "cofres"]) {
-        objects.push(RequestedObject {
-            name: "Cofre".into(),
-            entity_type: "chest".into(),
-            quantity: requested_quantity(prompt, &["cofre", "cofres"]),
-        });
+    for (keywords, name, entity_type) in definitions {
+        if contains_any(prompt, keywords) {
+            objects.push(RequestedObject {
+                name: name.into(),
+                entity_type: entity_type.into(),
+                quantity: requested_quantity(prompt, keywords),
+            });
+        }
     }
 
     objects
 }
 
 fn contains_any(prompt: &str, keywords: &[&str]) -> bool {
-    keywords.iter().any(|keyword| {
-        prompt.split_whitespace().any(|word| {
-            word.trim_matches(|character: char| !character.is_alphanumeric()) == *keyword
-        })
+    prompt.split_whitespace().any(|word| {
+        let word = word.trim_matches(|c: char| !c.is_alphanumeric());
+        keywords.contains(&word)
     })
 }
 
@@ -552,15 +661,14 @@ fn requested_quantity(prompt: &str, keywords: &[&str]) -> usize {
     let words: Vec<&str> = prompt.split_whitespace().collect();
 
     for (index, word) in words.iter().enumerate() {
-        let normalized = word.trim_matches(|character: char| !character.is_alphanumeric());
+        let normalized = word.trim_matches(|c: char| !c.is_alphanumeric());
 
         if !keywords.contains(&normalized) {
             continue;
         }
 
         if index > 0 {
-            let previous =
-                words[index - 1].trim_matches(|character: char| !character.is_alphanumeric());
+            let previous = words[index - 1].trim_matches(|c: char| !c.is_alphanumeric());
 
             if let Ok(number) = previous.parse::<usize>() {
                 return number.clamp(1, 20);
@@ -586,47 +694,7 @@ fn requested_quantity(prompt: &str, keywords: &[&str]) -> usize {
 }
 
 // -----------------------------------------------------------------------------
-// INFERENCIA BÁSICA DEL PERSONAJE Y ESCENARIO
-// -----------------------------------------------------------------------------
-
-fn infer_player(prompt: &str) -> String {
-    if prompt.contains("exploradora") {
-        "Exploradora".into()
-    } else if prompt.contains("explorador") {
-        "Explorador".into()
-    } else if prompt.contains("caballero") {
-        "Caballero".into()
-    } else if prompt.contains("mago") {
-        "Mago".into()
-    } else if prompt.contains("princesa") {
-        "Princesa".into()
-    } else if prompt.contains("robot") {
-        "Robot".into()
-    } else {
-        "Jugador".into()
-    }
-}
-
-fn infer_environment(prompt: &str) -> String {
-    if prompt.contains("bosque") {
-        "Bosque".into()
-    } else if prompt.contains("desierto") {
-        "Desierto".into()
-    } else if prompt.contains("castillo") {
-        "Castillo".into()
-    } else if prompt.contains("cueva") {
-        "Cueva".into()
-    } else if prompt.contains("espacio") {
-        "Espacio".into()
-    } else if prompt.contains("fantasía") || prompt.contains("fantasia") {
-        "Mundo de fantasía".into()
-    } else {
-        "Escenario principal".into()
-    }
-}
-
-// -----------------------------------------------------------------------------
-// CONSTRUCCIÓN DE ENTIDADES
+// ENTIDADES
 // -----------------------------------------------------------------------------
 
 fn make_entity(
@@ -683,6 +751,5 @@ fn make_entity(
 
 fn internal_error(error: ModelError) -> (StatusCode, String) {
     eprintln!("Error de IA: {error}");
-
     (StatusCode::BAD_GATEWAY, error.to_string())
 }

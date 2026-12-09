@@ -6810,7 +6810,9 @@ name = "runtime"
 version = "0.1.0"
 dependencies = [
  "bevy",
+ "gloo-net",
  "protocol",
+ "wasm-bindgen-futures",
 ]
 
 [[package]]
@@ -7439,11 +7441,13 @@ dependencies = [
  "console_error_panic_hook",
  "console_log",
  "gloo-net",
+ "gloo-utils",
  "iced",
  "iced-markdown-editor",
  "protocol",
  "serde",
  "serde_json",
+ "wasm-bindgen",
  "wasm-bindgen-futures",
  "web-sys",
 ]

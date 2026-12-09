@@ -1,0 +1,36 @@
+[package]
+name = "studio"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+crate-type = ["rlib"]
+
+[[bin]]
+name = "studio"
+path = "src/main.rs"
+
+[dependencies]
+protocol = { path = "../protocol" }
+serde.workspace = true
+serde_json.workspace = true
+iced-markdown-editor = { path = "../iced-markdown-editor" }
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+iced = {
+    version = "=0.14.0",
+    default-features = false,
+    features = ["tiny-skia", "thread-pool", "x11", "wayland"]
+}
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+iced = {
+    version = "=0.14.0",
+    default-features = false,
+    features = ["wgpu", "webgl", "fira-sans","advanced"]
+}
+console_log = "1.0"
+console_error_panic_hook = "0.1"
+gloo-net = { version = "0.6", features = ["http"] }
+

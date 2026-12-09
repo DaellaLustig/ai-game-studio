@@ -26,10 +26,29 @@
             max-width: 100vw;
             max-height: 100vh;
         }
+
+        .studio-link {
+            position: fixed;
+            top: 16px;
+            left: 16px;
+            z-index: 10;
+            padding: 9px 13px;
+            border: 1px solid #303747;
+            border-radius: 8px;
+            background: #111722;
+            color: #e8ebf3;
+            font: 13px sans-serif;
+            text-decoration: none;
+        }
+
+        .studio-link:hover {
+            background: #1b2432;
+        }
     </style>
 
     <link data-trunk rel="rust" data-bin="runtime">
 </head>
 <body>
+    <a class="studio-link" href="/">← AI GAME STUDIO</a>
 </body>
 </html>

@@ -20,3 +20,7 @@ bevy = {
     default-features = false,
     features = ["2d", "web"]
 }
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+gloo-net = { version = "0.6", features = ["http"] }
+wasm-bindgen-futures = "0.4"

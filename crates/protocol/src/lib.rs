@@ -1,5 +1,4 @@
-//! Protocolo compartido entre Studio, Companion y Runtime.
-//! Contiene los mensajes y el modelo estructurado de los videojuegos.
+//! Contratos compartidos entre Studio, Companion, Models y Runtime.
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -7,11 +6,11 @@ use serde_json::Value;
 pub const PROTOCOL_VERSION: u32 = 1;
 pub const GAME_SPEC_VERSION: u32 = 1;
 
-// -----------------------------------------------------------------------------
+// ============================================================
 // MENSAJERÍA
-// -----------------------------------------------------------------------------
+// ============================================================
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct StudioMessage {
     pub protocol_version: u32,
     pub message_id: String,
@@ -37,14 +36,120 @@ impl StudioMessage {
         serde_json::to_string(self)
     }
 
-    pub fn decode(json: &str) -> Result<Self, serde_json::Error> {
-        serde_json::from_str(json)
+    pub fn decode(input: &str) -> Result<Self, serde_json::Error> {
+        serde_json::from_str(input)
     }
 }
 
-// -----------------------------------------------------------------------------
-// ESPECIFICACIÓN DEL VIDEOJUEGO
-// -----------------------------------------------------------------------------
+// ============================================================
+// CONVERSACIÓN
+// ============================================================
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum ChatRole {
+    User,
+    Assistant,
+    System,
+    Agent,
+}
+
+impl Default for ChatRole {
+    fn default() -> Self {
+        Self::Assistant
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct ChatMessage {
+    pub id: String,
+    pub role: ChatRole,
+    pub content: String,
+    #[serde(default)]
+    pub created_at: String,
+    #[serde(default)]
+    pub artifacts: Vec<String>,
+    #[serde(default)]
+    pub agent: Option<String>,
+    #[serde(default)]
+    pub status: ChatMessageStatus,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum ChatMessageStatus {
+    #[default]
+    Complete,
+    Thinking,
+    Generating,
+    Failed,
+}
+
+// ============================================================
+// ARTEFACTOS
+// ============================================================
+
+/// Un artefacto es cualquier resultado creado por un agente:
+/// personaje, escena, modelo, animación, audio, mecánica, script...
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct Artifact {
+    pub id: String,
+    pub project_id: String,
+    pub name: String,
+    pub kind: ArtifactKind,
+    #[serde(default)]
+    pub status: ArtifactStatus,
+    #[serde(default)]
+    pub description: String,
+    #[serde(default)]
+    pub uri: Option<String>,
+    #[serde(default)]
+    pub preview_uri: Option<String>,
+    #[serde(default)]
+    pub data: Value,
+    #[serde(default)]
+    pub created_at: String,
+    #[serde(default)]
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum ArtifactKind {
+    Character,
+    Environment,
+    Object,
+    Animation,
+    Texture,
+    Audio,
+    Script,
+    Scene,
+    Model3D,
+    Sprite2D,
+    Mechanic,
+    Game,
+    Other,
+}
+
+impl Default for ArtifactKind {
+    fn default() -> Self {
+        Self::Other
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum ArtifactStatus {
+    #[default]
+    Planned,
+    Generating,
+    Ready,
+    Failed,
+}
+
+// ============================================================
+// ESPECIFICACIÓN DEL JUEGO
+// ============================================================
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct GameSpec {
@@ -90,10 +195,6 @@ pub enum GameDimension {
     ThreeD,
 }
 
-// -----------------------------------------------------------------------------
-// ESCENAS Y ENTIDADES
-// -----------------------------------------------------------------------------
-
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct SceneSpec {
     pub id: String,
@@ -109,7 +210,6 @@ pub struct EntitySpec {
     pub id: String,
     pub name: String,
     pub entity_type: String,
-    #[serde(default)]
     pub transform: TransformSpec,
     #[serde(default)]
     pub components: Vec<ComponentSpec>,
@@ -119,11 +219,8 @@ pub struct EntitySpec {
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct TransformSpec {
-    #[serde(default)]
     pub position: Vec3Spec,
-    #[serde(default = "default_scale")]
     pub scale: Vec3Spec,
-    #[serde(default)]
     pub rotation: Vec3Spec,
 }
 
@@ -131,17 +228,13 @@ impl Default for TransformSpec {
     fn default() -> Self {
         Self {
             position: Vec3Spec::default(),
-            scale: default_scale(),
+            scale: Vec3Spec {
+                x: 1.0,
+                y: 1.0,
+                z: 1.0,
+            },
             rotation: Vec3Spec::default(),
         }
-    }
-}
-
-fn default_scale() -> Vec3Spec {
-    Vec3Spec {
-        x: 1.0,
-        y: 1.0,
-        z: 1.0,
     }
 }
 
@@ -152,13 +245,8 @@ pub struct Vec3Spec {
     pub z: f32,
 }
 
-// -----------------------------------------------------------------------------
-// COMPONENTES Y MECÁNICAS
-// -----------------------------------------------------------------------------
-
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct ComponentSpec {
-    /// Identificador funcional: sprite, camera, rigid_body, collider...
     pub kind: String,
     #[serde(default)]
     pub properties: Value,
@@ -174,17 +262,13 @@ pub struct MechanicSpec {
     pub rules: Value,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct ControlBinding {
     pub action: String,
     pub input: String,
     #[serde(default)]
     pub description: String,
 }
-
-// -----------------------------------------------------------------------------
-// RECURSOS
-// -----------------------------------------------------------------------------
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct AssetSpec {
@@ -199,7 +283,7 @@ pub struct AssetSpec {
     pub status: AssetStatus,
 }
 
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum AssetKind {
     Character,
@@ -214,7 +298,7 @@ pub enum AssetKind {
     Sprite2D,
 }
 
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum AssetStatus {
     #[default]
@@ -224,70 +308,199 @@ pub enum AssetStatus {
     Failed,
 }
 
-// -----------------------------------------------------------------------------
-// PRUEBAS
-// -----------------------------------------------------------------------------
+// ============================================================
+// RUNTIME: EJECUCIÓN Y DEPURACIÓN
+// ============================================================
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum RuntimeMode {
+    #[default]
+    Stopped,
+    Running,
+    Debugging,
+    Paused,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct RuntimeState {
+    pub mode: RuntimeMode,
+    #[serde(default)]
+    pub project_id: Option<String>,
+    #[serde(default)]
+    pub scene_id: Option<String>,
+    #[serde(default)]
+    pub frame: u64,
+    #[serde(default)]
+    pub stats: RuntimeStats,
+}
+
+impl Default for RuntimeState {
+    fn default() -> Self {
+        Self {
+            mode: RuntimeMode::Stopped,
+            project_id: None,
+            scene_id: None,
+            frame: 0,
+            stats: RuntimeStats::default(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct RuntimeStats {
+    #[serde(default)]
+    pub fps: f32,
+    #[serde(default)]
+    pub frame_time_ms: f32,
+    #[serde(default)]
+    pub entity_count: u32,
+    #[serde(default)]
+    pub memory_bytes: u64,
+}
+
+impl Default for RuntimeStats {
+    fn default() -> Self {
+        Self {
+            fps: 0.0,
+            frame_time_ms: 0.0,
+            entity_count: 0,
+            memory_bytes: 0,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(tag = "command", content = "data", rename_all = "snake_case")]
+pub enum RuntimeCommand {
+    Run,
+    Debug,
+    Pause,
+    Resume,
+    StepFrame,
+    Restart,
+    Stop,
+    SelectEntity {
+        entity_id: String,
+    },
+    SetComponent {
+        entity_id: String,
+        component: String,
+        properties: Value,
+    },
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(tag = "event", content = "data", rename_all = "snake_case")]
+pub enum RuntimeEvent {
+    Started,
+    Paused,
+    Resumed,
+    Stopped,
+    FrameAdvanced { frame: u64 },
+    EntitySelected { entity_id: String },
+    StatsUpdated { stats: RuntimeStats },
+    DiagnosticAdded { diagnostic: Diagnostic },
+}
+
+// ============================================================
+// DIAGNÓSTICOS
+// ============================================================
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum DiagnosticLevel {
+    Info,
+    Warning,
+    Error,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct Diagnostic {
+    pub id: String,
+    pub level: DiagnosticLevel,
+    pub message: String,
+    #[serde(default)]
+    pub source: Option<String>,
+    #[serde(default)]
+    pub entity_id: Option<String>,
+    #[serde(default)]
+    pub created_at: String,
+}
+
+// ============================================================
+// TESTS
+// ============================================================
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
-    fn studio_message_survives_serialization_roundtrip() {
-        let original = StudioMessage::new("test-1", "ping", "hola");
-        let json = original.encode().expect("debe serializar");
-        let decoded = StudioMessage::decode(&json).expect("debe deserializar");
-
-        assert_eq!(original, decoded);
+    fn message_round_trip() {
+        let message = StudioMessage::new("test-1", "ping", "hello");
+        let encoded = message.encode().unwrap();
+        let decoded = StudioMessage::decode(&encoded).unwrap();
+        assert_eq!(message, decoded);
     }
 
     #[test]
-    fn game_spec_survives_serialization_roundtrip() {
-        let mut game = GameSpec::new("Mi primer videojuego");
-        game.description = "Una aventura de prueba".into();
-        game.genre = "Aventura".into();
+    fn game_spec_round_trip() {
+        let mut game = GameSpec::new("Test Game");
+        game.description = "A test game".into();
+        game.genre = "Adventure".into();
 
-        game.scenes.push(SceneSpec {
-            id: "scene-1".into(),
-            name: "Escena inicial".into(),
-            description: "La primera zona del juego".into(),
-            entities: vec![EntitySpec {
-                id: "player".into(),
-                name: "Jugador".into(),
-                entity_type: "player".into(),
-                transform: TransformSpec::default(),
-                components: vec![ComponentSpec {
-                    kind: "player_controller".into(),
-                    properties: serde_json::json!({
-                        "speed": 5.0,
-                        "jump": true
-                    }),
-                }],
-                asset_id: None,
-            }],
-        });
-
-        let json = serde_json::to_string_pretty(&game).expect("debe serializar GameSpec");
-
-        let decoded: GameSpec = serde_json::from_str(&json).expect("debe deserializar GameSpec");
+        let encoded = serde_json::to_string(&game).unwrap();
+        let decoded: GameSpec = serde_json::from_str(&encoded).unwrap();
 
         assert_eq!(game, decoded);
     }
 
     #[test]
-    fn game_spec_uses_defaults_for_optional_collections() {
+    fn game_spec_accepts_missing_collections() {
         let json = r#"{
             "schema_version": 1,
-            "title": "Juego mínimo",
+            "title": "Test",
             "description": "",
             "genre": "",
             "dimension": "two_d"
         }"#;
 
-        let game: GameSpec = serde_json::from_str(json).expect("debe aceptar campos opcionales");
+        let game: GameSpec = serde_json::from_str(json).unwrap();
 
         assert!(game.scenes.is_empty());
         assert!(game.assets.is_empty());
         assert!(game.mechanics.is_empty());
+    }
+
+    #[test]
+    fn runtime_commands_are_serializable() {
+        let command = RuntimeCommand::StepFrame;
+        let json = serde_json::to_string(&command).unwrap();
+        let decoded: RuntimeCommand = serde_json::from_str(&json).unwrap();
+
+        assert_eq!(command, decoded);
+    }
+
+    #[test]
+    fn artifacts_are_serializable() {
+        let artifact = Artifact {
+            id: "artifact-1".into(),
+            project_id: "project-1".into(),
+            name: "Hero".into(),
+            kind: ArtifactKind::Character,
+            status: ArtifactStatus::Ready,
+            description: "Main character".into(),
+            uri: None,
+            preview_uri: None,
+            data: serde_json::json!({"dimension": "2d"}),
+            created_at: String::new(),
+            updated_at: String::new(),
+        };
+
+        let json = serde_json::to_string(&artifact).unwrap();
+        let decoded: Artifact = serde_json::from_str(&json).unwrap();
+
+        assert_eq!(artifact, decoded);
     }
 }

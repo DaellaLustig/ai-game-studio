@@ -150,14 +150,8 @@ async fn create_project(
     let genre = input.genre.unwrap_or_default();
     let platform = input.platform.unwrap_or_default();
 
-    let project_dir = projects::create_project_layout(
-        &id,
-        name,
-        &description,
-        &genre,
-        &platform,
-    )
-    .map_err(|error| (StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    let project_dir = projects::create_project_layout(&id, name, &description, &genre, &platform)
+        .map_err(|error| (StatusCode::INTERNAL_SERVER_ERROR, error))?;
 
     let row = sqlx::query(
         r#"
@@ -362,10 +356,11 @@ async fn put_project_spec(
         return Err((StatusCode::NOT_FOUND, "Proyecto no encontrado".into()));
     }
 
-    if game.schema_version != protocol::GAME_SPEC_VERSION {
+    let validation_issues = game.validate();
+    if !validation_issues.is_empty() {
         return Err((
             StatusCode::BAD_REQUEST,
-            format!("Versión GameSpec no compatible: {}", game.schema_version),
+            format_game_spec_issues(&validation_issues),
         ));
     }
 
@@ -425,10 +420,11 @@ async fn publish_runtime_spec(
     State(state): State<AppState>,
     Json(game): Json<GameSpec>,
 ) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
-    if game.schema_version != protocol::GAME_SPEC_VERSION {
+    let validation_issues = game.validate();
+    if !validation_issues.is_empty() {
         return Err((
             StatusCode::BAD_REQUEST,
-            format!("Versión GameSpec no compatible: {}", game.schema_version),
+            format_game_spec_issues(&validation_issues),
         ));
     }
 
@@ -448,6 +444,21 @@ async fn publish_runtime_spec(
         "message": "GameSpec publicado para el runtime",
         "title": title
     })))
+}
+
+fn format_game_spec_issues(issues: &[protocol::GameSpecIssue]) -> String {
+    let details = issues
+        .iter()
+        .take(8)
+        .map(|issue| format!("{}: {}", issue.path, issue.message))
+        .collect::<Vec<_>>()
+        .join("; ");
+    let remaining = issues.len().saturating_sub(8);
+    if remaining == 0 {
+        format!("GameSpec no válido: {details}")
+    } else {
+        format!("GameSpec no válido: {details}; y {remaining} problema(s) más")
+    }
 }
 
 // GET /api/runtime/spec

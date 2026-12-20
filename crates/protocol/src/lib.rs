@@ -185,6 +185,200 @@ impl GameSpec {
             scenes: Vec::new(),
         }
     }
+
+    /// Validate the cross-crate GameSpec contract before persistence or runtime
+    /// loading. Unknown component kinds remain allowed for forward compatibility.
+    pub fn validate(&self) -> Vec<GameSpecIssue> {
+        use std::collections::BTreeSet;
+
+        let mut issues = Vec::new();
+        let mut scene_ids = BTreeSet::new();
+        let mut asset_ids = BTreeSet::new();
+        let mut mechanic_ids = BTreeSet::new();
+
+        if self.schema_version != GAME_SPEC_VERSION {
+            issues.push(GameSpecIssue::new(
+                "schema_version",
+                format!(
+                    "versión no compatible: {}; se esperaba {GAME_SPEC_VERSION}",
+                    self.schema_version
+                ),
+            ));
+        }
+        if self.title.trim().is_empty() {
+            issues.push(GameSpecIssue::new(
+                "title",
+                "el título no puede estar vacío",
+            ));
+        }
+        if self.scenes.is_empty() {
+            issues.push(GameSpecIssue::new(
+                "scenes",
+                "el GameSpec debe contener al menos una escena",
+            ));
+        }
+
+        for (index, asset) in self.assets.iter().enumerate() {
+            let path = format!("assets[{index}]");
+            if asset.id.trim().is_empty() {
+                issues.push(GameSpecIssue::new(
+                    format!("{path}.id"),
+                    "el id no puede estar vacío",
+                ));
+            }
+            if !asset_ids.insert(asset.id.as_str()) {
+                issues.push(GameSpecIssue::new(
+                    format!("{path}.id"),
+                    format!("id de asset duplicado `{}`", asset.id),
+                ));
+            }
+            if asset.name.trim().is_empty() {
+                issues.push(GameSpecIssue::new(
+                    format!("{path}.name"),
+                    "el nombre no puede estar vacío",
+                ));
+            }
+        }
+
+        for (index, mechanic) in self.mechanics.iter().enumerate() {
+            let path = format!("mechanics[{index}]");
+            if mechanic.id.trim().is_empty() {
+                issues.push(GameSpecIssue::new(
+                    format!("{path}.id"),
+                    "el id no puede estar vacío",
+                ));
+            }
+            if !mechanic_ids.insert(mechanic.id.as_str()) {
+                issues.push(GameSpecIssue::new(
+                    format!("{path}.id"),
+                    format!("id de mecánica duplicado `{}`", mechanic.id),
+                ));
+            }
+            if mechanic.name.trim().is_empty() {
+                issues.push(GameSpecIssue::new(
+                    format!("{path}.name"),
+                    "el nombre no puede estar vacío",
+                ));
+            }
+        }
+
+        for (index, control) in self.controls.iter().enumerate() {
+            if control.action.trim().is_empty() {
+                issues.push(GameSpecIssue::new(
+                    format!("controls[{index}].action"),
+                    "la acción no puede estar vacía",
+                ));
+            }
+            if control.input.trim().is_empty() {
+                issues.push(GameSpecIssue::new(
+                    format!("controls[{index}].input"),
+                    "la entrada no puede estar vacía",
+                ));
+            }
+        }
+
+        for (scene_index, scene) in self.scenes.iter().enumerate() {
+            let path = format!("scenes[{scene_index}]");
+            if scene.id.trim().is_empty() {
+                issues.push(GameSpecIssue::new(
+                    format!("{path}.id"),
+                    "el id no puede estar vacío",
+                ));
+            }
+            if !scene_ids.insert(scene.id.as_str()) {
+                issues.push(GameSpecIssue::new(
+                    format!("{path}.id"),
+                    format!("id de escena duplicado `{}`", scene.id),
+                ));
+            }
+            if scene.name.trim().is_empty() {
+                issues.push(GameSpecIssue::new(
+                    format!("{path}.name"),
+                    "el nombre no puede estar vacío",
+                ));
+            }
+
+            let mut entity_ids = BTreeSet::new();
+            for (entity_index, entity) in scene.entities.iter().enumerate() {
+                let entity_path = format!("{path}.entities[{entity_index}]");
+                if entity.id.trim().is_empty() {
+                    issues.push(GameSpecIssue::new(
+                        format!("{entity_path}.id"),
+                        "el id no puede estar vacío",
+                    ));
+                }
+                if !entity_ids.insert(entity.id.as_str()) {
+                    issues.push(GameSpecIssue::new(
+                        format!("{entity_path}.id"),
+                        format!("id de entidad duplicado `{}` en la escena", entity.id),
+                    ));
+                }
+                if entity.name.trim().is_empty() {
+                    issues.push(GameSpecIssue::new(
+                        format!("{entity_path}.name"),
+                        "el nombre no puede estar vacío",
+                    ));
+                }
+                if entity.entity_type.trim().is_empty() {
+                    issues.push(GameSpecIssue::new(
+                        format!("{entity_path}.entity_type"),
+                        "el tipo no puede estar vacío",
+                    ));
+                }
+                if let Some(asset_id) = &entity.asset_id {
+                    if !asset_ids.contains(asset_id.as_str()) {
+                        issues.push(GameSpecIssue::new(
+                            format!("{entity_path}.asset_id"),
+                            format!("asset `{asset_id}` no definido"),
+                        ));
+                    }
+                }
+                for (field, value) in [
+                    ("position.x", entity.transform.position.x),
+                    ("position.y", entity.transform.position.y),
+                    ("position.z", entity.transform.position.z),
+                    ("scale.x", entity.transform.scale.x),
+                    ("scale.y", entity.transform.scale.y),
+                    ("scale.z", entity.transform.scale.z),
+                    ("rotation.x", entity.transform.rotation.x),
+                    ("rotation.y", entity.transform.rotation.y),
+                    ("rotation.z", entity.transform.rotation.z),
+                ] {
+                    if !value.is_finite() {
+                        issues.push(GameSpecIssue::new(
+                            format!("{entity_path}.transform.{field}"),
+                            "el valor debe ser finito",
+                        ));
+                    }
+                }
+                for (component_index, component) in entity.components.iter().enumerate() {
+                    if component.kind.trim().is_empty() {
+                        issues.push(GameSpecIssue::new(
+                            format!("{entity_path}.components[{component_index}].kind"),
+                            "el tipo no puede estar vacío",
+                        ));
+                    }
+                }
+            }
+        }
+
+        issues
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct GameSpecIssue {
+    pub path: String,
+    pub message: String,
+}
+
+impl GameSpecIssue {
+    fn new(path: impl Into<String>, message: impl Into<String>) -> Self {
+        Self {
+            path: path.into(),
+            message: message.into(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
@@ -436,6 +630,32 @@ pub struct Diagnostic {
 mod tests {
     use super::*;
 
+    fn valid_game_spec() -> GameSpec {
+        let mut game = GameSpec::new("Test Game");
+        game.assets.push(AssetSpec {
+            id: "hero_asset".into(),
+            name: "Hero".into(),
+            kind: AssetKind::Sprite2D,
+            prompt: String::new(),
+            uri: None,
+            status: AssetStatus::Planned,
+        });
+        game.scenes.push(SceneSpec {
+            id: "main".into(),
+            name: "Main Scene".into(),
+            description: String::new(),
+            entities: vec![EntitySpec {
+                id: "hero".into(),
+                name: "Hero".into(),
+                entity_type: "player".into(),
+                transform: TransformSpec::default(),
+                components: Vec::new(),
+                asset_id: Some("hero_asset".into()),
+            }],
+        });
+        game
+    }
+
     #[test]
     fn message_round_trip() {
         let message = StudioMessage::new("test-1", "ping", "hello");
@@ -471,6 +691,32 @@ mod tests {
         assert!(game.scenes.is_empty());
         assert!(game.assets.is_empty());
         assert!(game.mechanics.is_empty());
+    }
+
+    #[test]
+    fn game_spec_validation_accepts_a_consistent_scene() {
+        assert!(valid_game_spec().validate().is_empty());
+    }
+
+    #[test]
+    fn game_spec_validation_reports_duplicate_ids_broken_references_and_non_finite_transforms() {
+        let mut game = valid_game_spec();
+        game.scenes[0].entities[0].asset_id = Some("missing_asset".into());
+        game.scenes[0].entities[0].transform.position.x = f32::NAN;
+        game.scenes.push(game.scenes[0].clone());
+
+        let issues = game.validate();
+        assert!(issues.iter().any(|issue| issue.path == "scenes[1].id"));
+        assert!(
+            issues
+                .iter()
+                .any(|issue| issue.path == "scenes[0].entities[0].asset_id")
+        );
+        assert!(
+            issues
+                .iter()
+                .any(|issue| { issue.path == "scenes[0].entities[0].transform.position.x" })
+        );
     }
 
     #[test]

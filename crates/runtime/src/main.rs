@@ -44,6 +44,22 @@ struct GameProgress {
     requires_key: bool,
 }
 
+#[derive(Resource, Default)]
+struct Game2048 {
+    active: bool,
+    cells: [[u32; 4]; 4],
+    score: u32,
+    random_state: u64,
+    won: bool,
+    game_over: bool,
+}
+
+#[derive(Component)]
+struct Game2048Cell(usize);
+
+#[derive(Component)]
+struct Game2048Hud;
+
 fn main() {
     let (sender, receiver) = mpsc::channel();
 
@@ -90,6 +106,7 @@ fn main() {
         .insert_resource(ClearColor(Color::srgb(0.025, 0.035, 0.065)))
         .insert_resource(PendingGameSpec(Mutex::new(receiver)))
         .init_resource::<GameProgress>()
+        .init_resource::<Game2048>()
         .add_systems(Startup, setup_camera)
         .add_systems(
             Update,
@@ -98,7 +115,10 @@ fn main() {
                 move_player,
                 collect_objects,
                 interact_with_door,
-            ),
+                handle_2048_input,
+                render_2048,
+            )
+                .chain(),
         )
         .run();
 }
@@ -129,6 +149,7 @@ fn load_game_spec(
     mut commands: Commands,
     pending: Res<PendingGameSpec>,
     mut progress: ResMut<GameProgress>,
+    mut game_2048: ResMut<Game2048>,
     mut status: Query<&mut Text2d, With<RuntimeStatusText>>,
     mut loaded: Local<bool>,
 ) {
@@ -149,6 +170,19 @@ fn load_game_spec(
             *loaded = true;
 
             info!("GameSpec recibido: {}", game.title);
+
+            let issues = game.validate();
+            if !issues.is_empty() {
+                let summary = issues
+                    .iter()
+                    .take(5)
+                    .map(|issue| format!("{}: {}", issue.path, issue.message))
+                    .collect::<Vec<_>>()
+                    .join("; ");
+                set_runtime_status(&mut status, format!("GameSpec inválido: {summary}"));
+                error!("El Runtime rechazó un GameSpec inválido: {summary}");
+                return;
+            }
 
             if game.dimension != GameDimension::TwoD {
                 set_runtime_status(
@@ -171,6 +205,23 @@ fn load_game_spec(
                 error!("El GameSpec no contiene escenas.");
                 return;
             };
+
+            if game.mechanics.iter().any(|mechanic| {
+                mechanic.rules.get("mode").and_then(|mode| mode.as_str()) == Some("2048")
+            }) {
+                game_2048.active = true;
+                game_2048.random_state = game.title.bytes().fold(0x2048_u64, |state, byte| {
+                    state.wrapping_mul(31).wrapping_add(u64::from(byte))
+                });
+                restart_2048(&mut game_2048);
+                spawn_2048_board(&mut commands, &mut game_2048);
+                set_runtime_status(
+                    &mut status,
+                    "2048 · usa flechas o WASD para mover · R para reiniciar",
+                );
+                info!("Partida 2048 preparada desde GameSpec: {}", game.title);
+                return;
+            }
 
             info!("Construyendo escena: {}", scene.name);
             set_runtime_status(
@@ -302,28 +353,39 @@ fn spawn_scene(commands: &mut Commands, entities: &[EntitySpec]) {
         );
 
         let rotation = entity.transform.rotation.z.to_radians();
+        let scale = Vec3::new(
+            entity.transform.scale.x,
+            entity.transform.scale.y,
+            entity.transform.scale.z,
+        );
 
         if kind == "player" {
-            spawn_player(commands, position, rotation, &entity.name);
+            spawn_player(commands, position, rotation, scale, &entity.name);
             continue;
         }
 
         if kind == "door" {
-            spawn_door(commands, position, rotation, &entity.name);
+            spawn_door(commands, position, rotation, scale, &entity.name);
             continue;
         }
 
-        spawn_collectible(commands, &kind, position, rotation, &entity.name);
+        if matches!(kind.as_str(), "key" | "crystal" | "coin" | "chest") {
+            spawn_collectible(commands, &kind, position, rotation, scale, &entity.name);
+        } else {
+            spawn_generic(commands, position, rotation, scale, &entity.name, &kind);
+        }
     }
 }
 
-fn spawn_player(commands: &mut Commands, position: Vec3, rotation: f32, name: &str) {
+fn spawn_player(commands: &mut Commands, position: Vec3, rotation: f32, scale: Vec3, name: &str) {
     commands.spawn((
         Player,
+        Name::new(name.to_string()),
         Sprite::from_color(Color::srgb(0.25, 0.70, 1.0), Vec2::new(34.0, 52.0)),
         Transform {
             translation: Vec3::new(position.x, position.y, 5.0),
             rotation: Quat::from_rotation_z(rotation),
+            scale,
             ..default()
         },
     ));
@@ -331,35 +393,52 @@ fn spawn_player(commands: &mut Commands, position: Vec3, rotation: f32, name: &s
     // Cabeza del personaje.
     commands.spawn((
         Player,
+        Name::new(format!("{name} · cabeza")),
         Sprite::from_color(Color::srgb(0.75, 0.88, 1.0), Vec2::new(23.0, 20.0)),
-        Transform::from_xyz(position.x, position.y + 28.0, 5.1),
+        Transform {
+            translation: Vec3::new(position.x, position.y + 28.0 * scale.y, 5.1),
+            scale,
+            ..default()
+        },
     ));
 
     info!("Personaje creado: {}", name);
 }
 
-fn spawn_door(commands: &mut Commands, position: Vec3, rotation: f32, name: &str) {
+fn spawn_door(commands: &mut Commands, position: Vec3, rotation: f32, scale: Vec3, name: &str) {
     // Marco exterior.
     commands.spawn((
         Door { opened: false },
+        Name::new(name.to_string()),
         Sprite::from_color(Color::srgb(0.38, 0.22, 0.60), Vec2::new(66.0, 112.0)),
         Transform {
             translation: Vec3::new(position.x, position.y, 3.0),
             rotation: Quat::from_rotation_z(rotation),
+            scale,
             ..default()
         },
     ));
 
     // Panel interior.
     commands.spawn((
+        Name::new(format!("{name} · panel")),
         Sprite::from_color(Color::srgb(0.19, 0.12, 0.34), Vec2::new(48.0, 94.0)),
-        Transform::from_xyz(position.x, position.y, 3.1),
+        Transform {
+            translation: Vec3::new(position.x, position.y, 3.1),
+            scale,
+            ..default()
+        },
     ));
 
     // Pomo.
     commands.spawn((
+        Name::new(format!("{name} · pomo")),
         Sprite::from_color(Color::srgb(1.0, 0.78, 0.25), Vec2::splat(10.0)),
-        Transform::from_xyz(position.x + 14.0, position.y, 3.2),
+        Transform {
+            translation: Vec3::new(position.x + 14.0 * scale.x, position.y, 3.2),
+            scale,
+            ..default()
+        },
     ));
 
     info!("Puerta creada: {}", name);
@@ -370,6 +449,7 @@ fn spawn_collectible(
     kind: &str,
     position: Vec3,
     rotation: f32,
+    scale: Vec3,
     name: &str,
 ) {
     let (color, size, collectible_kind, angle) = match kind {
@@ -413,10 +493,12 @@ fn spawn_collectible(
         Collectible {
             kind: collectible_kind,
         },
+        Name::new(name.to_string()),
         Sprite::from_color(color, size),
         Transform {
             translation: Vec3::new(position.x, position.y, 4.0),
             rotation: Quat::from_rotation_z(angle + rotation),
+            scale,
             ..default()
         },
     ));
@@ -424,8 +506,293 @@ fn spawn_collectible(
     info!("Objeto creado: {} ({})", name, kind);
 }
 
+fn spawn_generic(
+    commands: &mut Commands,
+    position: Vec3,
+    rotation: f32,
+    scale: Vec3,
+    name: &str,
+    kind: &str,
+) {
+    let color = match kind {
+        "platform" | "ground" | "wall" => Color::srgb(0.42, 0.45, 0.52),
+        "enemy" => Color::srgb(0.88, 0.28, 0.34),
+        "npc" | "character" => Color::srgb(0.46, 0.72, 0.48),
+        _ => Color::srgb(0.72, 0.54, 0.88),
+    };
+
+    commands.spawn((
+        Name::new(name.to_string()),
+        Sprite::from_color(color, Vec2::splat(30.0)),
+        Transform {
+            translation: Vec3::new(position.x, position.y, 4.0),
+            rotation: Quat::from_rotation_z(rotation),
+            scale,
+        },
+    ));
+    info!("Entidad genérica creada: {} ({})", name, kind);
+}
+
 fn is_type(entity: &EntitySpec, expected: &str) -> bool {
     entity.entity_type.eq_ignore_ascii_case(expected)
+}
+
+fn spawn_2048_board(commands: &mut Commands, game: &mut Game2048) {
+    let board_size = 412.0;
+    commands.spawn((
+        Name::new("Tablero 2048"),
+        Sprite::from_color(Color::srgb(0.73, 0.68, 0.61), Vec2::splat(board_size)),
+        Transform::from_xyz(0.0, 0.0, 1.0),
+    ));
+
+    commands.spawn((
+        Game2048Hud,
+        Text2d::new("2048  ·  Puntuación: 0"),
+        TextFont {
+            font_size: FontSize::Px(24.0),
+            ..default()
+        },
+        TextColor(Color::srgb(0.96, 0.94, 0.90)),
+        Transform::from_xyz(0.0, 235.0, 5.0),
+    ));
+    commands.spawn((
+        Name::new("Instrucciones 2048"),
+        Text2d::new("Flechas / WASD para mover · R para reiniciar"),
+        TextFont {
+            font_size: FontSize::Px(16.0),
+            ..default()
+        },
+        TextColor(Color::srgb(0.78, 0.79, 0.81)),
+        Transform::from_xyz(0.0, -235.0, 5.0),
+    ));
+
+    for row in 0..4 {
+        for column in 0..4 {
+            let x = -150.0 + column as f32 * 100.0;
+            let y = 150.0 - row as f32 * 100.0;
+            let index = row * 4 + column;
+            commands.spawn((
+                Game2048Cell(index),
+                Name::new(format!("Casilla {}-{}", row + 1, column + 1)),
+                Sprite::from_color(Color::srgb(0.81, 0.78, 0.72), Vec2::splat(88.0)),
+                Text2d::new(""),
+                TextFont {
+                    font_size: FontSize::Px(28.0),
+                    ..default()
+                },
+                TextColor(Color::srgb(0.28, 0.25, 0.22)),
+                Transform::from_xyz(x, y, 2.0),
+            ));
+        }
+    }
+
+    restart_2048(game);
+}
+
+fn restart_2048(game: &mut Game2048) {
+    game.cells = [[0; 4]; 4];
+    game.score = 0;
+    game.won = false;
+    game.game_over = false;
+    spawn_2048_tile(game);
+    spawn_2048_tile(game);
+}
+
+fn spawn_2048_tile(game: &mut Game2048) {
+    let empty: Vec<(usize, usize)> = game
+        .cells
+        .iter()
+        .enumerate()
+        .flat_map(|(row, cells)| {
+            cells
+                .iter()
+                .enumerate()
+                .filter_map(move |(column, value)| (*value == 0).then_some((row, column)))
+        })
+        .collect();
+    if empty.is_empty() {
+        return;
+    }
+
+    game.random_state = game
+        .random_state
+        .wrapping_mul(6_364_136_223_846_793_005)
+        .wrapping_add(1);
+    let index = (game.random_state as usize) % empty.len();
+    let value = if game.random_state >> 60 == 0 { 4 } else { 2 };
+    let (row, column) = empty[index];
+    game.cells[row][column] = value;
+}
+
+#[derive(Clone, Copy)]
+enum Grid2048Direction {
+    Up,
+    Down,
+    Left,
+    Right,
+}
+
+fn move_2048(game: &mut Game2048, direction: Grid2048Direction) -> bool {
+    if game.game_over {
+        return false;
+    }
+
+    let before = game.cells;
+    let mut gained = 0;
+    for line in 0..4 {
+        let mut positions = [(0, 0); 4];
+        for offset in 0..4 {
+            positions[offset] = match direction {
+                Grid2048Direction::Up => (offset, line),
+                Grid2048Direction::Down => (3 - offset, line),
+                Grid2048Direction::Left => (line, offset),
+                Grid2048Direction::Right => (line, 3 - offset),
+            };
+        }
+
+        let values = positions
+            .iter()
+            .map(|(row, column)| game.cells[*row][*column])
+            .collect::<Vec<_>>();
+        let (merged, points) = merge_2048_line(values);
+        gained += points;
+
+        for (offset, (row, column)) in positions.into_iter().enumerate() {
+            game.cells[row][column] = merged[offset];
+        }
+    }
+
+    if game.cells == before {
+        return false;
+    }
+
+    game.score += gained;
+    game.won |= game.cells.iter().flatten().any(|value| *value >= 2048);
+    spawn_2048_tile(game);
+    game.game_over = !grid_2048_has_moves(&game.cells);
+    true
+}
+
+fn merge_2048_line(values: Vec<u32>) -> ([u32; 4], u32) {
+    let values: Vec<u32> = values.into_iter().filter(|value| *value != 0).collect();
+    let mut merged = [0; 4];
+    let mut output = 0;
+    let mut points = 0;
+    let mut index = 0;
+
+    while index < values.len() {
+        if index + 1 < values.len() && values[index] == values[index + 1] {
+            merged[output] = values[index] * 2;
+            points += merged[output];
+            index += 2;
+        } else {
+            merged[output] = values[index];
+            index += 1;
+        }
+        output += 1;
+    }
+
+    (merged, points)
+}
+
+fn grid_2048_has_moves(cells: &[[u32; 4]; 4]) -> bool {
+    for row in 0..4 {
+        for column in 0..4 {
+            if cells[row][column] == 0
+                || row + 1 < 4 && cells[row][column] == cells[row + 1][column]
+                || column + 1 < 4 && cells[row][column] == cells[row][column + 1]
+            {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn handle_2048_input(keyboard: Res<ButtonInput<KeyCode>>, mut game: ResMut<Game2048>) {
+    if !game.active {
+        return;
+    }
+    if keyboard.just_pressed(KeyCode::KeyR) {
+        restart_2048(&mut game);
+        return;
+    }
+
+    let direction = if keyboard.just_pressed(KeyCode::ArrowUp)
+        || keyboard.just_pressed(KeyCode::KeyW)
+    {
+        Some(Grid2048Direction::Up)
+    } else if keyboard.just_pressed(KeyCode::ArrowDown) || keyboard.just_pressed(KeyCode::KeyS) {
+        Some(Grid2048Direction::Down)
+    } else if keyboard.just_pressed(KeyCode::ArrowLeft) || keyboard.just_pressed(KeyCode::KeyA) {
+        Some(Grid2048Direction::Left)
+    } else if keyboard.just_pressed(KeyCode::ArrowRight) || keyboard.just_pressed(KeyCode::KeyD) {
+        Some(Grid2048Direction::Right)
+    } else {
+        None
+    };
+
+    if let Some(direction) = direction {
+        move_2048(&mut game, direction);
+    }
+}
+
+fn render_2048(
+    game: Res<Game2048>,
+    mut cells: Query<(&Game2048Cell, &mut Sprite, &mut Text2d, &mut TextColor)>,
+    mut hud: Query<&mut Text2d, With<Game2048Hud>>,
+) {
+    if !game.active {
+        return;
+    }
+
+    for (cell, mut sprite, mut label, mut text_color) in &mut cells {
+        let value = game.cells[cell.0 / 4][cell.0 % 4];
+        sprite.color = tile_2048_color(value);
+        label.0 = if value == 0 {
+            String::new()
+        } else {
+            value.to_string()
+        };
+        text_color.0 = if value <= 4 {
+            Color::srgb(0.31, 0.28, 0.24)
+        } else {
+            Color::srgb(0.98, 0.97, 0.93)
+        };
+    }
+
+    if let Ok(mut label) = hud.single_mut() {
+        label.0 = if game.game_over {
+            format!(
+                "FIN DE PARTIDA  ·  Puntuación: {}  ·  R para reiniciar",
+                game.score
+            )
+        } else if game.won {
+            format!(
+                "¡2048!  ·  Puntuación: {}  ·  Puedes continuar o pulsar R",
+                game.score
+            )
+        } else {
+            format!("2048  ·  Puntuación: {}  ·  Objetivo: 2048", game.score)
+        };
+    }
+}
+
+fn tile_2048_color(value: u32) -> Color {
+    match value {
+        0 => Color::srgb(0.81, 0.78, 0.72),
+        2 => Color::srgb(0.93, 0.89, 0.82),
+        4 => Color::srgb(0.93, 0.86, 0.70),
+        8 => Color::srgb(0.95, 0.67, 0.42),
+        16 => Color::srgb(0.96, 0.55, 0.37),
+        32 => Color::srgb(0.96, 0.42, 0.31),
+        64 => Color::srgb(0.92, 0.30, 0.21),
+        128 => Color::srgb(0.91, 0.73, 0.36),
+        256 => Color::srgb(0.91, 0.70, 0.28),
+        512 => Color::srgb(0.90, 0.67, 0.20),
+        1024 => Color::srgb(0.88, 0.63, 0.12),
+        _ => Color::srgb(0.78, 0.52, 0.08),
+    }
 }
 
 // -----------------------------------------------------------------------------
@@ -563,5 +930,30 @@ fn interact_with_door(
                 progress.keys, progress.crystals, progress.total_crystals
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_move_merges_equal_tiles_once_and_awards_points() {
+        let (line, score) = merge_2048_line(vec![2, 0, 2, 2]);
+        assert_eq!(line, [4, 2, 0, 0]);
+        assert_eq!(score, 4);
+    }
+
+    #[test]
+    fn a_newly_merged_tile_does_not_merge_again_in_the_same_move() {
+        let (line, score) = merge_2048_line(vec![2, 2, 4, 0]);
+        assert_eq!(line, [4, 4, 0, 0]);
+        assert_eq!(score, 4);
+    }
+
+    #[test]
+    fn full_board_without_equal_neighbors_is_game_over() {
+        let cells = [[2, 4, 2, 4], [4, 2, 4, 2], [2, 4, 2, 4], [4, 2, 4, 2]];
+        assert!(!grid_2048_has_moves(&cells));
     }
 }

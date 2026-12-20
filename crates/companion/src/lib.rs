@@ -61,14 +61,12 @@ pub async fn init_database() -> Result<SqlitePool, Box<dyn std::error::Error>> {
     let columns = sqlx::query("PRAGMA table_info(projects)")
         .fetch_all(&pool)
         .await?;
-    let has_project_path = columns
-        .iter()
-        .any(|row| {
-            matches!(
-                row.try_get::<String, _>("name"),
-                Ok(name) if name == "project_path"
-            )
-        });
+    let has_project_path = columns.iter().any(|row| {
+        matches!(
+            row.try_get::<String, _>("name"),
+            Ok(name) if name == "project_path"
+        )
+    });
     if !has_project_path {
         sqlx::query("ALTER TABLE projects ADD COLUMN project_path TEXT NOT NULL DEFAULT ''")
             .execute(&pool)

@@ -58,7 +58,11 @@ pub fn create_project_layout(
 ) -> Result<PathBuf, String> {
     let root = projects_root()?;
     let slug = project_slug(name)?;
-    let suffix: String = id.chars().filter(|character| *character != '-').take(8).collect();
+    let suffix: String = id
+        .chars()
+        .filter(|character| *character != '-')
+        .take(8)
+        .collect();
     let directory_name = format!("{slug}-{suffix}");
     let project_dir = root.join(directory_name);
 
@@ -96,9 +100,8 @@ pub fn create_project_layout(
         });
         fs::write(
             project_dir.join("project.json"),
-            serde_json::to_string_pretty(&project_json).map_err(|error| {
-                format!("No se pudo serializar project.json: {error}")
-            })?,
+            serde_json::to_string_pretty(&project_json)
+                .map_err(|error| format!("No se pudo serializar project.json: {error}"))?,
         )
         .map_err(|error| format!("No se pudo crear project.json: {error}"))?;
 
@@ -133,8 +136,14 @@ fn initialize_git_repository(project_dir: &Path) -> Result<(), String> {
         run_git(project_dir, &["checkout", "-B", "main"])?;
     }
 
-    run_git(project_dir, &["config", "user.name", "ZIRUKATA AI Game Studio"])?;
-    run_git(project_dir, &["config", "user.email", "studio@zirukata.local"])?;
+    run_git(
+        project_dir,
+        &["config", "user.name", "ZIRUKATA AI Game Studio"],
+    )?;
+    run_git(
+        project_dir,
+        &["config", "user.email", "studio@zirukata.local"],
+    )?;
     run_git(project_dir, &["add", "."])?;
 
     let status = Command::new("git")
@@ -146,10 +155,7 @@ fn initialize_git_repository(project_dir: &Path) -> Result<(), String> {
         return Err("No se pudo comprobar el estado inicial del repositorio Git".into());
     }
 
-    run_git(
-        project_dir,
-        &["commit", "-m", "Initial project structure"],
-    )?;
+    run_git(project_dir, &["commit", "-m", "Initial project structure"])?;
     Ok(())
 }
 
@@ -230,8 +236,16 @@ mod tests {
 
     #[test]
     fn project_slug_is_safe_and_limited() {
-        assert_eq!(project_slug(" Mi primer videojuego ").unwrap(), "mi-primer-videojuego");
-        assert!(project_slug("../../x").unwrap().chars().all(|character| character.is_ascii_alphanumeric() || character == '-'));
+        assert_eq!(
+            project_slug(" Mi primer videojuego ").unwrap(),
+            "mi-primer-videojuego"
+        );
+        assert!(
+            project_slug("../../x")
+                .unwrap()
+                .chars()
+                .all(|character| character.is_ascii_alphanumeric() || character == '-')
+        );
         assert!(project_slug("!!!").is_err());
     }
 }

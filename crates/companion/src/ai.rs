@@ -192,6 +192,22 @@ pub async fn generate_game(
         ));
     }
 
+    // 2048 is a deterministic, fully Rust-generated vertical slice. It must not
+    // depend on a model inventing mechanics that this Runtime cannot execute.
+    if is_2048_request(prompt) {
+        let game = build_2048_game_spec(
+            GameBrief {
+                title: "2048".into(),
+                description: prompt.into(),
+                genre: "Puzzle numérico".into(),
+                player: String::new(),
+                environment: String::new(),
+            },
+            prompt,
+        );
+        return Ok(Json(game));
+    }
+
     let provider = OllamaProvider::new().map_err(internal_error)?;
 
     let system_prompt = r#"
@@ -234,10 +250,19 @@ Reglas:
 
     let game = build_game_spec(brief, prompt);
 
-    if game.title.trim().is_empty() || game.scenes.is_empty() {
+    let validation_issues = game.validate();
+    if !validation_issues.is_empty() {
         return Err((
             StatusCode::UNPROCESSABLE_ENTITY,
-            "No se ha podido construir un proyecto válido".into(),
+            format!(
+                "La generación produjo un GameSpec no válido: {}",
+                validation_issues
+                    .iter()
+                    .take(5)
+                    .map(|issue| format!("{}: {}", issue.path, issue.message))
+                    .collect::<Vec<_>>()
+                    .join("; ")
+            ),
         ));
     }
 
@@ -247,6 +272,89 @@ Reglas:
     );
 
     Ok(Json(game))
+}
+
+fn is_2048_request(prompt: &str) -> bool {
+    let prompt = prompt.to_lowercase();
+    prompt.contains("2048")
+        || prompt.contains("dos mil cuarenta y ocho")
+        || (prompt.contains("fusion") || prompt.contains("fusión"))
+            && (prompt.contains("fichas") || prompt.contains("tiles"))
+}
+
+fn build_2048_game_spec(mut brief: GameBrief, original_prompt: &str) -> GameSpec {
+    if brief.title.trim().is_empty() || brief.title.eq_ignore_ascii_case("desconocido") {
+        brief.title = "2048 — Fusión".into();
+    }
+    if brief.description.trim().is_empty() {
+        brief.description = original_prompt.into();
+    }
+    if brief.genre.trim().is_empty() {
+        brief.genre = "Puzzle numérico".into();
+    }
+
+    let mut game = GameSpec::new(brief.title);
+    game.description = brief.description;
+    game.genre = brief.genre;
+    game.dimension = GameDimension::TwoD;
+    game.target_platforms = vec![
+        "web".into(),
+        "linux".into(),
+        "windows".into(),
+        "macos".into(),
+    ];
+    game.controls = vec![
+        ControlBinding {
+            action: "move_up".into(),
+            input: "ArrowUp / W".into(),
+            description: "Desplazar las fichas hacia arriba".into(),
+        },
+        ControlBinding {
+            action: "move_down".into(),
+            input: "ArrowDown / S".into(),
+            description: "Desplazar las fichas hacia abajo".into(),
+        },
+        ControlBinding {
+            action: "move_left".into(),
+            input: "ArrowLeft / A".into(),
+            description: "Desplazar las fichas hacia la izquierda".into(),
+        },
+        ControlBinding {
+            action: "move_right".into(),
+            input: "ArrowRight / D".into(),
+            description: "Desplazar las fichas hacia la derecha".into(),
+        },
+        ControlBinding {
+            action: "restart".into(),
+            input: "R".into(),
+            description: "Empezar una partida nueva".into(),
+        },
+    ];
+    game.mechanics.push(MechanicSpec {
+        id: "2048_merge_grid".into(),
+        name: "Desplazar y fusionar fichas".into(),
+        description: "En una cuadrícula 4×4, las fichas iguales se fusionan una sola vez por movimiento. Cada turno válido añade una ficha 2 o 4; el objetivo es alcanzar 2048.".into(),
+        rules: json!({ "mode": "2048", "width": 4, "height": 4, "target": 2048, "spawn_values": [2, 4], "spawn_weights": [0.9, 0.1], "one_merge_per_tile_per_turn": true }),
+    });
+    game.scenes.push(SceneSpec {
+        id: "main".into(),
+        name: "Tablero 2048".into(),
+        description:
+            "Desliza las fichas con las flechas o WASD. Une valores iguales hasta llegar a 2048."
+                .into(),
+        entities: vec![EntitySpec {
+            id: "board".into(),
+            name: "Cuadrícula 4×4".into(),
+            entity_type: "2048_board".into(),
+            transform: TransformSpec::default(),
+            components: vec![ComponentSpec {
+                kind: "game_mode".into(),
+                properties: json!({ "mode": "2048", "width": 4, "height": 4, "target": 2048 }),
+            }],
+            asset_id: None,
+        }],
+    });
+    game
 }
 
 // -----------------------------------------------------------------------------
@@ -752,4 +860,36 @@ fn make_entity(
 fn internal_error(error: ModelError) -> (StatusCode, String) {
     eprintln!("Error de IA: {error}");
     (StatusCode::BAD_GATEWAY, error.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn recognizes_2048_requests_in_spanish_and_english() {
+        assert!(is_2048_request("Quiero un juego del tipo 2048"));
+        assert!(is_2048_request("Make a 2048 tile game"));
+        assert!(is_2048_request("Un puzzle de fusión de fichas"));
+    }
+
+    #[test]
+    fn builds_a_valid_rust_2048_game_spec_without_assets_or_model_output() {
+        let prompt = "Quiero un juego del tipo 2048";
+        let game = build_2048_game_spec(
+            GameBrief {
+                title: "2048".into(),
+                description: prompt.into(),
+                genre: "Puzzle numérico".into(),
+                player: String::new(),
+                environment: String::new(),
+            },
+            prompt,
+        );
+
+        assert_eq!(game.dimension, GameDimension::TwoD);
+        assert_eq!(game.scenes[0].entities[0].entity_type, "2048_board");
+        assert_eq!(game.mechanics[0].rules["target"], 2048);
+        assert!(game.validate().is_empty());
+    }
 }

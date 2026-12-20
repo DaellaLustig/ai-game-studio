@@ -1063,6 +1063,13 @@ fn generation_result(state: &StudioApp) -> Element<'_, Message> {
     };
 
     let entity_count: usize = game.scenes.iter().map(|scene| scene.entities.len()).sum();
+    let is_2048 = game.mechanics.iter().any(|mechanic| {
+        mechanic
+            .rules
+            .get("mode")
+            .and_then(serde_json::Value::as_str)
+            == Some("2048")
+    });
 
     let body: Element<'_, Message> = if state.show_game_json {
         let json = serde_json::to_string_pretty(game)
@@ -1130,6 +1137,12 @@ fn generation_result(state: &StudioApp) -> Element<'_, Message> {
         .into()
     };
 
+    let preview: Element<'_, Message> = if is_2048 {
+        game_preview_2048()
+    } else {
+        iced::widget::Space::new().height(Length::Shrink).into()
+    };
+
     container(
         column![
             row![
@@ -1168,6 +1181,7 @@ fn generation_result(state: &StudioApp) -> Element<'_, Message> {
             ]
             .spacing(8),
             body,
+            preview,
         ]
         .spacing(14),
     )
@@ -1175,6 +1189,81 @@ fn generation_result(state: &StudioApp) -> Element<'_, Message> {
     .width(Length::Fill)
     .style(card_style)
     .into()
+}
+
+fn game_preview_2048() -> Element<'static, Message> {
+    let example_board = [2, 0, 0, 0, 0, 0, 4, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+    let rows: Vec<Element<'static, Message>> = (0..4)
+        .map(|row_index| {
+            let cells: Vec<Element<'static, Message>> = (0..4)
+                .map(|column_index| {
+                    let value = example_board[row_index * 4 + column_index];
+                    container(
+                        text(if value == 0 {
+                            String::new()
+                        } else {
+                            value.to_string()
+                        })
+                        .size(20)
+                        .color(if value == 0 {
+                            MUTED
+                        } else {
+                            Color::from_rgb(0.20, 0.18, 0.16)
+                        }),
+                    )
+                    .width(Length::Fixed(54.0))
+                    .height(Length::Fixed(48.0))
+                    .center_x(Length::Fill)
+                    .center_y(Length::Fill)
+                    .style(move |_| preview_tile_style(value))
+                    .into()
+                })
+                .collect();
+            row(cells).spacing(6).into()
+        })
+        .collect();
+
+    container(
+        row![
+            column![
+                text("VISTA PREVIA · 4×4").size(10).color(ACCENT),
+                column(rows).spacing(6),
+            ]
+            .spacing(9),
+            column![
+                text("CÓMO SE JUEGA").size(10).color(ACCENT),
+                text("Flechas o WASD para deslizar").size(11).color(WHITE),
+                text("Une fichas iguales · R reinicia")
+                    .size(11)
+                    .color(MUTED),
+                text("Objetivo: alcanzar 2048").size(11).color(MUTED),
+            ]
+            .spacing(8),
+        ]
+        .spacing(24)
+        .align_y(iced::Alignment::Center),
+    )
+    .padding(16)
+    .width(Length::Fill)
+    .style(card_style)
+    .into()
+}
+
+fn preview_tile_style(value: u32) -> iced::widget::container::Style {
+    let background = match value {
+        0 => Color::from_rgb(0.13, 0.14, 0.17),
+        2 => Color::from_rgb(0.91, 0.87, 0.79),
+        4 => Color::from_rgb(0.92, 0.82, 0.63),
+        _ => Color::from_rgb(0.95, 0.65, 0.38),
+    };
+    iced::widget::container::Style {
+        background: Some(Background::Color(background)),
+        border: Border {
+            radius: 8.0.into(),
+            ..Default::default()
+        },
+        ..Default::default()
+    }
 }
 
 fn metric_card<'a>(label: &'a str, value: String) -> Element<'a, Message> {

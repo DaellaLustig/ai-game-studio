@@ -215,10 +215,7 @@ fn load_game_spec(
                 });
                 restart_2048(&mut game_2048);
                 spawn_2048_board(&mut commands, &mut game_2048);
-                set_runtime_status(
-                    &mut status,
-                    "2048 · usa flechas o WASD para mover · R para reiniciar",
-                );
+                set_runtime_status(&mut status, "");
                 info!("Partida 2048 preparada desde GameSpec: {}", game.title);
                 return;
             }

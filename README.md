@@ -22,9 +22,12 @@ son dependencias externas.
 
 El workspace ya incluye editor, Companion, CRUD de proyectos, carpetas físicas
 independientes con Git, generación inicial de `GameSpec` mediante Ollama y un
-Runtime jugable de alcance limitado. No hay todavía paridad con un motor
-generalista: el editor 3D, la edición completa de escenas, generación
-multimodal, agentes coordinados, QA autónomo y exportación siguen pendientes.
+Runtime jugable de alcance limitado. Como primera prueba vertical, la petición
+“quiero un juego del tipo 2048” ahora genera un modo 2048 en Rust, y Bevy dibuja
+y ejecuta el tablero 4×4, sus fusiones, puntuación, victoria/derrota y reinicio.
+No hay todavía paridad con un motor generalista: el editor 3D, la edición
+completa de escenas, generación multimodal, agentes coordinados, QA autónomo y
+exportación siguen pendientes.
 
 El contrato `GameSpec` se valida antes de persistirlo, publicarlo al Runtime,
 devolverlo desde la generación o cargarlo en el Runtime. La primera iteración
@@ -45,9 +48,9 @@ de cada crate; Companion sirve los artefactos compilados desde sus directorios
 
 ## Roadmap inmediato
 
-1. Consolidar contrato y validación de `GameSpec` con pruebas de regresión.
+1. Recompilar y validar la vista previa WebAssembly en un navegador con WebGL.
 2. Hacer que Runtime consuma escenas y componentes de forma más general, no
-   solo las convenciones del prototipo 2D actual.
+   solo las convenciones del prototipo 2D y el modo 2048.
 3. Completar la gestión de assets y la edición visual de escenas.
 4. Evolucionar la generación de un resumen inicial hacia tareas de agentes
    revisables y cambios incrementales en proyectos.

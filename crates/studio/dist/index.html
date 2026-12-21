@@ -17,23 +17,25 @@
         #runtime-frame {
             position: fixed;
             z-index: 20;
-            top: 56px;
-            right: 0;
-            width: max(340px, calc(40vw - 88px));
+            top: 68px;
+            right: 16px;
+            width: max(340px, calc(42vw - 120px));
             max-width: 720px;
-            height: calc(100vh - 56px);
-            border: 0;
+            height: calc(100vh - 84px);
+            border: 1px solid #252b34;
+            border-radius: 14px;
             background: #090d1c;
+            box-shadow: 0 18px 48px rgba(0, 0, 0, 0.34);
         }
     </style>
-<link rel="modulepreload" href="/studio-26ac775010efc097.js" crossorigin="anonymous" integrity="sha384-R++KsW4emxNgiDSWzz7V0ovAtppmFyW4NUSo2KZ1dyy+7xc+xt9OP3R4PJ+8r3Vx"><link rel="preload" href="/studio-58f5736215bacf7f_bg.wasm" crossorigin="anonymous" integrity="sha384-YLh0hvJPgBSYQ4JmPlWyMEvljVzuGmoXxZc5yKqFUQMPUHOcw94ko/dA48ZtOlku" as="fetch" type="application/wasm"></head>
+<link rel="modulepreload" href="/studio-7ab8901c8e1b1b60.js" crossorigin="anonymous" integrity="sha384-BBkR3LiXbNLaxGCIDaKnk0b7JHTAK60Np4enS8I/0TKLX5B5BWdy1vrtNzpTewfK"><link rel="preload" href="/studio-8d3d53e157cce89_bg.wasm" crossorigin="anonymous" integrity="sha384-l5pSSwuUtZKPHxg8F8qEgbpNSOd224u+rPJI4CowoN+Z8ZeAF1KfzQit2VJdD3mU" as="fetch" type="application/wasm"></head>
 <body>
     <iframe id="runtime-frame" title="Runtime del videojuego" hidden></iframe>
     
 <script type="module">
-import init, * as bindings from '/studio-26ac775010efc097.js';
+import init, * as bindings from '/studio-7ab8901c8e1b1b60.js';
 
-const wasm = await init({ module_or_path: '/studio-58f5736215bacf7f_bg.wasm' });
+const wasm = await init({ module_or_path: '/studio-8d3d53e157cce89_bg.wasm' });
 
 
 window.wasmBindings = bindings;

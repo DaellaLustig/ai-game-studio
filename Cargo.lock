@@ -6812,7 +6812,10 @@ dependencies = [
  "bevy",
  "gloo-net",
  "protocol",
+ "serde_json",
+ "wasm-bindgen",
  "wasm-bindgen-futures",
+ "web-sys",
 ]
 
 [[package]]

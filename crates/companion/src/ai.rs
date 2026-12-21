@@ -297,12 +297,7 @@ fn build_2048_game_spec(mut brief: GameBrief, original_prompt: &str) -> GameSpec
     game.description = brief.description;
     game.genre = brief.genre;
     game.dimension = GameDimension::TwoD;
-    game.target_platforms = vec![
-        "web".into(),
-        "linux".into(),
-        "windows".into(),
-        "macos".into(),
-    ];
+    game.target_platforms = requested_target_platforms(original_prompt);
     game.controls = vec![
         ControlBinding {
             action: "move_up".into(),
@@ -355,6 +350,33 @@ fn build_2048_game_spec(mut brief: GameBrief, original_prompt: &str) -> GameSpec
         }],
     });
     game
+}
+
+fn requested_target_platforms(prompt: &str) -> Vec<String> {
+    let prompt = prompt.to_lowercase();
+    if prompt.contains("android") {
+        vec!["android".into()]
+    } else if prompt.contains("ios") || prompt.contains("iphone") || prompt.contains("ipad") {
+        vec!["ios".into()]
+    } else if prompt.contains("consola") || prompt.contains("console") {
+        vec!["console_mod".into()]
+    } else if prompt.contains("pc")
+        || prompt.contains("escritorio")
+        || prompt.contains("desktop")
+        || prompt.contains("windows")
+        || prompt.contains("linux")
+    {
+        vec!["linux".into(), "windows".into(), "macos".into()]
+    } else if prompt.contains("web") || prompt.contains("navegador") || prompt.contains("browser") {
+        vec!["web".into()]
+    } else {
+        vec![
+            "web".into(),
+            "linux".into(),
+            "windows".into(),
+            "macos".into(),
+        ]
+    }
 }
 
 // -----------------------------------------------------------------------------
@@ -587,12 +609,7 @@ fn build_game_spec(mut brief: GameBrief, original_prompt: &str) -> GameSpec {
         description: brief.description,
         genre: brief.genre,
         dimension,
-        target_platforms: vec![
-            "linux".into(),
-            "windows".into(),
-            "macos".into(),
-            "web".into(),
-        ],
+        target_platforms: requested_target_platforms(original_prompt),
         controls: vec![
             ControlBinding {
                 action: "move_left".into(),

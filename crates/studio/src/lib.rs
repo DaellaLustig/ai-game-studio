@@ -154,6 +154,7 @@ pub enum Message {
     RuntimeSpecPublished(Result<String, String>),
     ToggleGameJson,
     ProjectCreated(Result<Project, String>),
+    ProjectCreatedFromPrompt(String, Result<Project, String>),
     ProjectUpdated(Result<Project, String>),
     OpenRuntime,
     CloseRuntime,
@@ -316,21 +317,26 @@ pub fn update(state: &mut StudioApp, message: Message) -> Task<Message> {
             let instruction = state.prompt.trim().to_string();
 
             if !instruction.is_empty() {
-                let Some(project) = state.active_project.as_ref() else {
-                    state.status = "Abre o crea un proyecto antes de generar un juego.".to_string();
-                    return Task::none();
-                };
-
-                let project_id = project.id.clone();
-
                 state.last_prompt = instruction.clone();
                 state.prompt.clear();
                 state.generated_game = None;
-                state.status = "Enviando instrucción a Ollama...".to_string();
+                state.runtime_open = false;
 
-                return Task::perform(generate_game(instruction), move |result| {
-                    Message::GameGenerated(project_id, result)
-                });
+                if let Some(project) = state.active_project.as_ref() {
+                    let project_id = project.id.clone();
+                    state.status = "Diseñando el juego en Rust...".to_string();
+                    return Task::perform(generate_game(instruction), move |result| {
+                        Message::GameGenerated(project_id, result)
+                    });
+                }
+
+                let name = project_name_from_prompt(&instruction);
+                let platform = platform_from_prompt(&instruction);
+                state.status = "Creando el proyecto y preparando el juego...".to_string();
+                return Task::perform(
+                    create_project(name, instruction.clone(), String::new(), platform),
+                    move |result| Message::ProjectCreatedFromPrompt(instruction, result),
+                );
             }
         }
 
@@ -416,7 +422,28 @@ pub fn update(state: &mut StudioApp, message: Message) -> Task<Message> {
 
         Message::RuntimeSpecPublished(result) => match result {
             Ok(message) => {
-                state.status = message;
+                let targets = state
+                    .generated_game
+                    .as_ref()
+                    .map(|game| game.target_platforms.as_slice())
+                    .unwrap_or_default();
+                if targets.iter().any(|target| target == "web") {
+                    match open_runtime() {
+                        Ok(()) => {
+                            state.runtime_open = true;
+                            state.status = format!("{message} · Runtime web iniciado");
+                        }
+                        Err(error) => {
+                            state.status =
+                                format!("{message} · No se pudo iniciar Runtime: {error}");
+                        }
+                    }
+                } else {
+                    state.status = format!(
+                        "{message} · Destino: {}. Falta el exportador nativo para este destino.",
+                        targets.join(", ")
+                    );
+                }
             }
             Err(error) => {
                 state.status = format!("Juego generado, pero no publicado: {error}");
@@ -435,14 +462,17 @@ pub fn update(state: &mut StudioApp, message: Message) -> Task<Message> {
             state.new_project_description.clear();
             state.new_project_genre.clear();
             state.new_project_platform.clear();
-            state.clipboard_target = Some(ClipboardTarget::ProjectName);
-
             state.description_editor.set_markdown("");
-
-            state.show_project_form = true;
+            state.clipboard_target = Some(ClipboardTarget::Prompt);
+            state.prompt.clear();
+            state.last_prompt.clear();
+            state.generated_game = None;
+            state.active_project = None;
+            state.runtime_open = false;
+            let _ = close_runtime();
+            state.show_project_form = false;
             state.show_project_view = false;
-
-            state.status = "Nuevo proyecto".to_string();
+            state.status = "Describe el juego que quieres crear.".to_string();
         }
 
         Message::SaveNewProject => {
@@ -557,6 +587,24 @@ pub fn update(state: &mut StudioApp, message: Message) -> Task<Message> {
             }
         },
 
+        Message::ProjectCreatedFromPrompt(instruction, result) => match result {
+            Ok(project) => {
+                state.active_project = Some(project.clone());
+                state.projects.retain(|existing| existing.id != project.id);
+                state.projects.insert(0, project.clone());
+                state.show_project_form = false;
+                state.show_project_view = false;
+                let project_id = project.id;
+                state.status = "Proyecto listo. Generando juego y Runtime...".to_string();
+                return Task::perform(generate_game(instruction), move |result| {
+                    Message::GameGenerated(project_id, result)
+                });
+            }
+            Err(error) => {
+                state.status = format!("No se pudo preparar el proyecto: {error}");
+            }
+        },
+
         Message::ProjectUpdated(result) => match result {
             Ok(project) => {
                 state.status = format!("Cambios guardados: {}", project.name);
@@ -585,8 +633,8 @@ pub fn update(state: &mut StudioApp, message: Message) -> Task<Message> {
                 state.show_game_json = false;
 
                 state.show_project_form = false;
-                state.show_project_view = true;
-                state.clipboard_target = Some(ClipboardTarget::ProjectName);
+                state.show_project_view = false;
+                state.clipboard_target = Some(ClipboardTarget::Prompt);
 
                 let project_id = project.id.clone();
 
@@ -976,12 +1024,12 @@ pub fn view(state: &StudioApp) -> Element<'_, Message> {
     let context_width = if state.runtime_open {
         Length::FillPortion(2)
     } else {
-        Length::Fixed(292.0)
+        Length::Fixed(248.0)
     };
 
     let workspace = row![
         container(agent_sidebar(state))
-            .width(Length::Fixed(220.0))
+            .width(Length::Fixed(188.0))
             .height(Length::Fill)
             .style(sidebar_style),
         container(main_panel)
@@ -1032,7 +1080,7 @@ fn header(state: &StudioApp) -> Element<'_, Message> {
                 .spacing(3),
             )
             .padding([4, 12]),
-            button(text("Nuevo proyecto").size(12))
+            button(text("Nuevo juego").size(12))
                 .on_press(Message::CreateProject)
                 .padding([10, 16])
                 .style(button::primary),
@@ -1050,8 +1098,8 @@ fn generation_result(state: &StudioApp) -> Element<'_, Message> {
     let Some(game) = &state.generated_game else {
         return container(
             column![
-                text("ZIRUKATA AI").size(10).color(ACCENT),
-                text("Construyendo tu videojuego").size(17).color(WHITE),
+                text("AI GAME STUDIO · GENERANDO").size(10).color(ACCENT),
+                text("Construyendo tu juego…").size(17).color(WHITE),
                 text(state.status.as_str()).size(12).color(MUTED),
             ]
             .spacing(9),
@@ -1062,16 +1110,7 @@ fn generation_result(state: &StudioApp) -> Element<'_, Message> {
         .into();
     };
 
-    let entity_count: usize = game.scenes.iter().map(|scene| scene.entities.len()).sum();
-    let is_2048 = game.mechanics.iter().any(|mechanic| {
-        mechanic
-            .rules
-            .get("mode")
-            .and_then(serde_json::Value::as_str)
-            == Some("2048")
-    });
-
-    let body: Element<'_, Message> = if state.show_game_json {
+    let details: Element<'_, Message> = if state.show_game_json {
         let json = serde_json::to_string_pretty(game)
             .unwrap_or_else(|error| format!("No se pudo serializar GameSpec: {error}"));
 
@@ -1084,199 +1123,76 @@ fn generation_result(state: &StudioApp) -> Element<'_, Message> {
         .style(card_style)
         .into()
     } else {
-        let scene_items: Vec<Element<'_, Message>> = game
-            .scenes
-            .iter()
-            .map(|scene| {
-                container(
-                    row![
-                        column![
-                            text(scene.name.as_str()).size(13).color(WHITE),
-                            text(scene.description.as_str()).size(10).color(MUTED),
-                        ]
-                        .spacing(4),
-                        iced::widget::Space::new().width(Length::Fill),
-                        text(format!("{} entidades", scene.entities.len()))
-                            .size(10)
-                            .color(ACCENT),
-                    ]
-                    .align_y(iced::Alignment::Center),
-                )
-                .padding(12)
-                .width(Length::Fill)
-                .style(card_style)
-                .into()
-            })
-            .collect();
-
-        column![
-            row![
-                column![
-                    text("ESTRUCTURA DEL JUEGO").size(10).color(ACCENT),
-                    text(format!("{} escenas", game.scenes.len()))
-                        .size(12)
-                        .color(MUTED),
-                ]
-                .spacing(4),
-                iced::widget::Space::new().width(Length::Fill),
-                text(format!("{} entidades", entity_count))
-                    .size(11)
-                    .color(WHITE),
-            ]
-            .align_y(iced::Alignment::Center),
-            column(scene_items).spacing(8),
-            text("RECURSOS PLANIFICADOS").size(10).color(ACCENT),
-            text(format!(
-                "{} recursos definidos para el proyecto",
-                game.assets.len()
-            ))
-            .size(11)
-            .color(MUTED),
-        ]
-        .spacing(12)
-        .into()
+        iced::widget::Space::new().height(Length::Shrink).into()
     };
 
-    let preview: Element<'_, Message> = if is_2048 {
-        game_preview_2048()
+    let target = game
+        .target_platforms
+        .iter()
+        .map(|target| match target.as_str() {
+            "web" => "Web",
+            "linux" => "Linux",
+            "windows" => "Windows",
+            "macos" => "macOS",
+            "android" => "Android",
+            "ios" => "iOS",
+            "console_mod" => "Mod de consola",
+            other => other,
+        })
+        .collect::<Vec<_>>()
+        .join(" · ");
+    let target_label = if target.is_empty() {
+        "Destino detectado por el prompt".to_string()
     } else {
-        iced::widget::Space::new().height(Length::Shrink).into()
+        target
     };
 
     container(
         column![
             row![
-                container(text("✓").size(13).color(WHITE))
+                container(text("●").size(11).color(WHITE))
                     .padding([6, 10])
                     .style(accent_badge_style),
                 column![
-                    text("GENERACIÓN COMPLETADA").size(9).color(ACCENT),
-                    text(game.title.as_str()).size(21).color(WHITE),
+                    text("TU JUEGO").size(9).color(ACCENT),
+                    text(game.title.as_str()).size(18).color(WHITE),
                 ]
                 .spacing(4),
                 iced::widget::Space::new().width(Length::Fill),
-                button(text("ABRIR RUNTIME").size(10))
-                    .on_press(Message::OpenRuntime)
-                    .padding([9, 13])
-                    .style(button::secondary),
+                button(
+                    text(if state.runtime_open {
+                        "REINICIAR VISTA"
+                    } else {
+                        "JUGAR"
+                    })
+                    .size(10)
+                )
+                .on_press(Message::OpenRuntime)
+                .padding([9, 13])
+                .style(button::primary),
                 button(
                     text(if state.show_game_json {
-                        "RESUMEN"
+                        "CERRAR DATOS"
                     } else {
-                        "VER JSON"
+                        "DATOS"
                     })
                     .size(10)
                 )
                 .on_press(Message::ToggleGameJson)
                 .padding([9, 13])
-                .style(button::primary),
+                .style(button::secondary),
             ]
             .align_y(iced::Alignment::Center),
-            text(game.description.as_str()).size(12).color(MUTED),
-            row![
-                metric_card("DIMENSIÓN", format!("{:?}", game.dimension)),
-                metric_card("ESCENAS", game.scenes.len().to_string()),
-                metric_card("ENTIDADES", entity_count.to_string()),
-                metric_card("RECURSOS", game.assets.len().to_string()),
-            ]
-            .spacing(8),
-            body,
-            preview,
+            text(game.description.as_str()).size(11).color(MUTED),
+            text(target_label).size(10).color(ACCENT),
+            text(state.status.as_str()).size(10).color(MUTED),
+            details,
         ]
-        .spacing(14),
+        .spacing(10),
     )
-    .padding(18)
+    .padding(14)
     .width(Length::Fill)
     .style(card_style)
-    .into()
-}
-
-fn game_preview_2048() -> Element<'static, Message> {
-    let example_board = [2, 0, 0, 0, 0, 0, 4, 0, 0, 0, 0, 0, 0, 0, 0, 0];
-    let rows: Vec<Element<'static, Message>> = (0..4)
-        .map(|row_index| {
-            let cells: Vec<Element<'static, Message>> = (0..4)
-                .map(|column_index| {
-                    let value = example_board[row_index * 4 + column_index];
-                    container(
-                        text(if value == 0 {
-                            String::new()
-                        } else {
-                            value.to_string()
-                        })
-                        .size(20)
-                        .color(if value == 0 {
-                            MUTED
-                        } else {
-                            Color::from_rgb(0.20, 0.18, 0.16)
-                        }),
-                    )
-                    .width(Length::Fixed(54.0))
-                    .height(Length::Fixed(48.0))
-                    .center_x(Length::Fill)
-                    .center_y(Length::Fill)
-                    .style(move |_| preview_tile_style(value))
-                    .into()
-                })
-                .collect();
-            row(cells).spacing(6).into()
-        })
-        .collect();
-
-    container(
-        row![
-            column![
-                text("VISTA PREVIA · 4×4").size(10).color(ACCENT),
-                column(rows).spacing(6),
-            ]
-            .spacing(9),
-            column![
-                text("CÓMO SE JUEGA").size(10).color(ACCENT),
-                text("Flechas o WASD para deslizar").size(11).color(WHITE),
-                text("Une fichas iguales · R reinicia")
-                    .size(11)
-                    .color(MUTED),
-                text("Objetivo: alcanzar 2048").size(11).color(MUTED),
-            ]
-            .spacing(8),
-        ]
-        .spacing(24)
-        .align_y(iced::Alignment::Center),
-    )
-    .padding(16)
-    .width(Length::Fill)
-    .style(card_style)
-    .into()
-}
-
-fn preview_tile_style(value: u32) -> iced::widget::container::Style {
-    let background = match value {
-        0 => Color::from_rgb(0.13, 0.14, 0.17),
-        2 => Color::from_rgb(0.91, 0.87, 0.79),
-        4 => Color::from_rgb(0.92, 0.82, 0.63),
-        _ => Color::from_rgb(0.95, 0.65, 0.38),
-    };
-    iced::widget::container::Style {
-        background: Some(Background::Color(background)),
-        border: Border {
-            radius: 8.0.into(),
-            ..Default::default()
-        },
-        ..Default::default()
-    }
-}
-
-fn metric_card<'a>(label: &'a str, value: String) -> Element<'a, Message> {
-    container(
-        column![
-            text(label).size(8).color(MUTED),
-            text(value).size(13).color(WHITE),
-        ]
-        .spacing(5),
-    )
-    .padding(10)
-    .width(Length::Fill)
-    .style(metric_style)
     .into()
 }
 
@@ -1302,7 +1218,13 @@ fn agent_sidebar(state: &StudioApp) -> Element<'_, Message> {
                             } else {
                                 MUTED
                             }),
-                            text("Proyecto").size(9).color(MUTED),
+                            text(if project.platform.is_empty() {
+                                "Rust · destino por prompt"
+                            } else {
+                                project.platform.as_str()
+                            })
+                            .size(9)
+                            .color(MUTED),
                         ]
                         .spacing(2),
                     ]
@@ -1333,8 +1255,8 @@ fn agent_sidebar(state: &StudioApp) -> Element<'_, Message> {
                     .padding([8, 10])
                     .style(accent_badge_style),
                 column![
-                    text("ZIRUKATA").size(12).color(WHITE),
-                    text("AI Game Studio").size(10).color(MUTED),
+                    text("AI GAME STUDIO").size(10).color(WHITE),
+                    text("Prompt → juego").size(9).color(MUTED),
                 ]
                 .spacing(2),
             ]
@@ -1343,7 +1265,7 @@ fn agent_sidebar(state: &StudioApp) -> Element<'_, Message> {
             button(
                 row![
                     text("+").size(16).color(WHITE),
-                    text("Nuevo proyecto").size(12).color(WHITE),
+                    text("Nuevo juego").size(12).color(WHITE),
                 ]
                 .spacing(8)
                 .align_y(iced::Alignment::Center),
@@ -1352,7 +1274,7 @@ fn agent_sidebar(state: &StudioApp) -> Element<'_, Message> {
             .on_press(Message::CreateProject)
             .padding([10, 12])
             .style(button::primary),
-            text("PROYECTOS").size(9).color(MUTED),
+            text("TUS JUEGOS").size(9).color(MUTED),
             project_list,
             iced::widget::Space::new().height(Length::Fill),
             container(
@@ -1385,7 +1307,7 @@ fn agent_context(state: &StudioApp) -> Element<'_, Message> {
         return container(
             row![
                 column![
-                    text("RUNTIME 2D").size(10).color(ACCENT),
+                    text("VISTA EN VIVO").size(10).color(ACCENT),
                     text(
                         state
                             .generated_game
@@ -1414,12 +1336,18 @@ fn agent_context(state: &StudioApp) -> Element<'_, Message> {
         .active_project
         .as_ref()
         .map(|project| project.name.as_str())
-        .unwrap_or("Sin proyecto");
+        .unwrap_or("Nuevo juego");
+    let target = state
+        .generated_game
+        .as_ref()
+        .and_then(|game| game.target_platforms.first())
+        .map(|platform| platform.as_str())
+        .unwrap_or("detectada desde el prompt");
     let runtime_action: Element<'_, Message> = if state.generated_game.is_some() {
         button(
             row![
                 text("▶").size(11).color(WHITE),
-                text("Abrir Runtime").size(11).color(WHITE),
+                text("Probar juego").size(11).color(WHITE),
             ]
             .spacing(8)
             .align_y(iced::Alignment::Center),
@@ -1431,7 +1359,7 @@ fn agent_context(state: &StudioApp) -> Element<'_, Message> {
         .into()
     } else {
         container(
-            text("Genera un juego para activar el Runtime.")
+            text("Cuando generes el juego, aparecerá aquí la vista en vivo.")
                 .size(10)
                 .color(MUTED),
         )
@@ -1442,16 +1370,16 @@ fn agent_context(state: &StudioApp) -> Element<'_, Message> {
 
     container(
         column![
-            text("CONTEXTO").size(9).color(MUTED),
+            text("VISTA PREVIA").size(9).color(MUTED),
             container(
                 column![
-                    text("Proyecto activo").size(9).color(MUTED),
+                    text("JUEGO ACTUAL").size(9).color(MUTED),
                     text(project_name).size(15).color(WHITE),
                     row![
-                        container(text("main").size(9).color(ACCENT))
+                        container(text("RUST").size(9).color(ACCENT))
                             .padding([5, 8])
                             .style(accent_badge_style),
-                        text("local").size(9).color(MUTED),
+                        text(target).size(9).color(MUTED),
                     ]
                     .spacing(8)
                     .align_y(iced::Alignment::Center),
@@ -1461,45 +1389,12 @@ fn agent_context(state: &StudioApp) -> Element<'_, Message> {
             .padding(12)
             .width(Length::Fill)
             .style(card_style),
-            text("ESTADO").size(9).color(MUTED),
             container(
                 column![
-                    row![
-                        text("Agente").size(11).color(MUTED),
-                        iced::widget::Space::new().width(Length::Fill),
-                        text("Listo")
-                            .size(11)
-                            .color(Color::from_rgb(0.30, 0.75, 0.48)),
-                    ],
-                    row![
-                        text("Modelo").size(11).color(MUTED),
-                        iced::widget::Space::new().width(Length::Fill),
-                        text("Ollama").size(11).color(WHITE),
-                    ],
-                    row![
-                        text("Modo").size(11).color(MUTED),
-                        iced::widget::Space::new().width(Length::Fill),
-                        text("Local").size(11).color(WHITE),
-                    ],
+                    text("ESTADO").size(9).color(ACCENT),
+                    text(state.status.as_str()).size(11).color(WHITE),
                 ]
                 .spacing(10),
-            )
-            .padding(12)
-            .width(Length::Fill)
-            .style(card_style),
-            text("ACTIVIDAD").size(9).color(MUTED),
-            container(
-                column![
-                    text(state.status.as_str()).size(11).color(WHITE),
-                    text(if state.generated_game.is_some() {
-                        "El GameSpec está disponible"
-                    } else {
-                        "Esperando una instrucción"
-                    })
-                    .size(10)
-                    .color(MUTED),
-                ]
-                .spacing(7),
             )
             .padding(12)
             .width(Length::Fill)
@@ -1508,9 +1403,9 @@ fn agent_context(state: &StudioApp) -> Element<'_, Message> {
             iced::widget::Space::new().height(Length::Fill),
             container(
                 row![
-                    text("ZIRUKATA").size(9).color(WHITE),
+                    text("BEVY · RUST").size(9).color(WHITE),
                     iced::widget::Space::new().width(Length::Fill),
-                    text("CREATIVE WORKSPACE").size(8).color(MUTED),
+                    text("AI BUILDER").size(8).color(MUTED),
                 ]
                 .align_y(iced::Alignment::Center),
             )
@@ -1527,9 +1422,15 @@ fn agent_context(state: &StudioApp) -> Element<'_, Message> {
 
 fn chat_panel(state: &StudioApp) -> Element<'_, Message> {
     let welcome = column![
-        text("ASISTENTE CREATIVO").size(10).color(ACCENT),
-        text("¿Qué vamos a crear?").size(29).color(WHITE),
-        text("Describe tu videojuego. La IA te ayudará a construirlo paso a paso.")
+        text("AI GAME STUDIO · RUST ENGINE").size(10).color(ACCENT),
+        text(if state.last_prompt.is_empty() {
+            "¿Qué juego quieres crear?"
+        } else {
+            "Itera con la IA"
+        })
+        .size(25)
+        .color(WHITE),
+        text("Un prompt crea el proyecto y prepara una primera versión ejecutable.")
             .size(13)
             .color(MUTED),
     ]
@@ -1544,10 +1445,12 @@ fn chat_panel(state: &StudioApp) -> Element<'_, Message> {
                 text("Tu próximo videojuego empieza aquí")
                     .size(19)
                     .color(WHITE),
-                text("Personajes, escenarios, objetos, mecánicas y mundos completos.")
+                text("«Haz un 2048 para navegador, con teclado y reinicio»")
                     .size(12)
                     .color(MUTED),
-                text("Empieza contándome tu idea.").size(11).color(ACCENT),
+                text("El proyecto se crea al enviar el prompt. Después puedes pedir cambios.")
+                    .size(11)
+                    .color(ACCENT),
             ]
             .spacing(13),
         )
@@ -1570,13 +1473,16 @@ fn chat_panel(state: &StudioApp) -> Element<'_, Message> {
 
     let input = container(
         column![
-            text_input("Cuéntame qué quieres crear...", &state.prompt)
-                .on_input(Message::PromptChanged)
-                .on_submit(Message::SubmitPrompt)
-                .padding(14)
-                .size(14),
+            text_input(
+                "Describe el juego y, si quieres, la plataforma…",
+                &state.prompt
+            )
+            .on_input(Message::PromptChanged)
+            .on_submit(Message::SubmitPrompt)
+            .padding(14)
+            .size(14),
             row![
-                text("Describe tu idea en lenguaje natural")
+                text("Web se ejecuta en el navegador · exportación nativa en desarrollo")
                     .size(10)
                     .color(MUTED),
                 iced::widget::Space::new().width(Length::Fill),
@@ -1610,6 +1516,46 @@ fn chat_panel(state: &StudioApp) -> Element<'_, Message> {
     .width(Length::Fill)
     .height(Length::Fill)
     .into()
+}
+
+fn project_name_from_prompt(prompt: &str) -> String {
+    let normalized = prompt.trim();
+    if normalized.to_lowercase().contains("2048") {
+        return "2048".to_string();
+    }
+
+    let cleaned = normalized
+        .trim_start_matches("Quiero hacer ")
+        .trim_start_matches("quiero hacer ")
+        .trim_start_matches("Crea ")
+        .trim_start_matches("crea ")
+        .trim();
+    let title: String = cleaned.chars().take(48).collect();
+    if title.is_empty() {
+        "Nuevo juego".to_string()
+    } else {
+        title
+    }
+}
+
+fn platform_from_prompt(prompt: &str) -> String {
+    let prompt = prompt.to_lowercase();
+    if prompt.contains("android") {
+        "android".to_string()
+    } else if prompt.contains("ios") || prompt.contains("iphone") || prompt.contains("ipad") {
+        "ios".to_string()
+    } else if prompt.contains("consola") || prompt.contains("console") {
+        "console_mod".to_string()
+    } else if prompt.contains("pc")
+        || prompt.contains("escritorio")
+        || prompt.contains("desktop")
+        || prompt.contains("windows")
+        || prompt.contains("linux")
+    {
+        "desktop".to_string()
+    } else {
+        "web".to_string()
+    }
 }
 
 fn project_form(state: &StudioApp) -> Element<'_, Message> {
@@ -2040,18 +1986,6 @@ fn card_style(_: &iced::Theme) -> iced::widget::container::Style {
             radius: 12.0.into(),
             width: 1.0,
             color: Color::from_rgb(0.15, 0.18, 0.26),
-        },
-        ..Default::default()
-    }
-}
-
-fn metric_style(_: &iced::Theme) -> iced::widget::container::Style {
-    iced::widget::container::Style {
-        background: Some(Background::Color(Color::from_rgb(0.10, 0.11, 0.18))),
-        border: Border {
-            radius: 9.0.into(),
-            width: 1.0,
-            color: Color::from_rgb(0.20, 0.19, 0.31),
         },
         ..Default::default()
     }

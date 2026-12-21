@@ -61,6 +61,23 @@ struct Game2048Cell(usize);
 struct Game2048Hud;
 
 fn main() {
+    #[cfg(target_arch = "wasm32")]
+    {
+        wasm_bindgen_futures::spawn_local(async {
+            match fetch_runtime_game().await {
+                Ok(game) if is_2048_game(&game) => mount_2048_dom_runtime(&game.title),
+                Ok(_) => run_bevy_runtime(),
+                Err(error) => show_dom_runtime_error(&error),
+            }
+        });
+        return;
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    run_bevy_runtime();
+}
+
+fn run_bevy_runtime() {
     let (sender, receiver) = mpsc::channel();
 
     #[cfg(target_arch = "wasm32")]
@@ -121,6 +138,222 @@ fn main() {
                 .chain(),
         )
         .run();
+}
+
+#[cfg(target_arch = "wasm32")]
+async fn fetch_runtime_game() -> Result<GameSpec, String> {
+    use gloo_net::http::Request;
+
+    let response = Request::get("/api/runtime/spec")
+        .send()
+        .await
+        .map_err(|error| format!("Error conectando con Companion: {error}"))?;
+    if !response.ok() {
+        return Err(format!("Companion respondió HTTP {}", response.status()));
+    }
+    response
+        .json::<GameSpec>()
+        .await
+        .map_err(|error| format!("GameSpec no válido: {error}"))
+}
+
+fn is_2048_game(game: &GameSpec) -> bool {
+    game.mechanics.iter().any(|mechanic| {
+        mechanic
+            .rules
+            .get("mode")
+            .and_then(serde_json::Value::as_str)
+            == Some("2048")
+    })
+}
+
+#[cfg(target_arch = "wasm32")]
+fn mount_2048_dom_runtime(title: &str) {
+    use std::{cell::RefCell, rc::Rc};
+    use wasm_bindgen::{JsCast, closure::Closure};
+
+    let Some(window) = web_sys::window() else {
+        show_dom_runtime_error("El navegador no expone Window.");
+        return;
+    };
+    let Some(document) = window.document() else {
+        show_dom_runtime_error("El navegador no expone Document.");
+        return;
+    };
+    let Some(body) = document.body() else {
+        show_dom_runtime_error("No se encontró el body del Runtime.");
+        return;
+    };
+
+    let safe_title = escape_html(title);
+    body.set_inner_html(&format!(
+        r#"<style>
+            * {{ box-sizing: border-box; }}
+            html, body {{ margin: 0; min-height: 100%; background: #101113; color: #f5f2eb; font-family: Inter, ui-sans-serif, system-ui, sans-serif; }}
+            body {{ min-height: 100vh; display: grid; place-items: center; padding: 28px 18px; }}
+            main {{ width: min(100%, 560px); }}
+            header {{ display: flex; justify-content: space-between; align-items: end; gap: 20px; margin-bottom: 20px; }}
+            .eyebrow {{ color: #a7cf6a; font-size: 11px; letter-spacing: .16em; font-weight: 750; text-transform: uppercase; }}
+            h1 {{ font-size: clamp(32px, 8vw, 48px); line-height: 1; letter-spacing: -.05em; margin: 7px 0 0; }}
+            .score {{ min-width: 100px; padding: 10px 14px; border-radius: 12px; background: #27282a; text-align: center; }}
+            .score small {{ display: block; color: #aaa9a4; font-size: 10px; text-transform: uppercase; letter-spacing: .12em; }}
+            .score strong {{ display: block; margin-top: 2px; font-size: 22px; }}
+            .board-wrap {{ padding: clamp(10px, 3vw, 16px); border-radius: 18px; background: #766f64; box-shadow: 0 24px 70px #0006; }}
+            #board {{ display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: clamp(7px, 2vw, 11px); aspect-ratio: 1; }}
+            .tile {{ display: grid; place-items: center; border-radius: 11px; background: #8d867b; font-size: clamp(19px, 6vw, 34px); font-weight: 800; color: #332f2a; font-variant-numeric: tabular-nums; }}
+            .v2 {{ background: #eee8dc; }} .v4 {{ background: #eee0be; }} .v8 {{ background: #f2ad68; color: white; }} .v16 {{ background: #f28a58; color: white; }} .v32 {{ background: #ec6e51; color: white; }} .v64 {{ background: #df5140; color: white; }}
+            .vbig {{ background: #c9aa4d; color: white; font-size: clamp(16px, 4vw, 25px); }}
+            #status {{ min-height: 24px; margin: 16px 2px 8px; color: #d7d2c8; font-size: 13px; }}
+            .controls {{ display: flex; justify-content: center; flex-wrap: wrap; gap: 8px; }}
+            .controls button {{ border: 1px solid #3b3c3e; border-radius: 10px; background: #242527; color: #f5f2eb; min-width: 48px; min-height: 42px; font: inherit; font-weight: 700; cursor: pointer; }}
+            .controls button:hover {{ border-color: #a7cf6a; }} .controls .reset {{ padding: 0 14px; margin-left: 8px; }}
+            .hint {{ text-align: center; color: #93928d; font-size: 12px; margin: 13px 0 0; }}
+            @media (max-width: 420px) {{ body {{ padding: 18px 12px; }} header {{ align-items: center; }} .score {{ min-width: 78px; }} }}
+        </style>
+        <main>
+            <header><div><div class="eyebrow">Rust · juego listo</div><h1>{safe_title}</h1></div><div class="score"><small>Puntuación</small><strong id="score">0</strong></div></header>
+            <section class="board-wrap"><div id="board" role="grid" aria-label="Tablero 2048"></div></section>
+            <div id="status" aria-live="polite">Une las fichas hasta alcanzar 2048.</div>
+            <nav class="controls" id="controls" aria-label="Controles del juego">
+                <button data-action="up" aria-label="Arriba">↑</button><button data-action="left" aria-label="Izquierda">←</button><button data-action="down" aria-label="Abajo">↓</button><button data-action="right" aria-label="Derecha">→</button><button class="reset" data-action="reset">Nueva partida</button>
+            </nav>
+            <p class="hint">Usa las flechas o W A S D · R para reiniciar</p>
+        </main>"#
+    ));
+
+    let mut initial_game = Game2048 {
+        active: true,
+        ..Game2048::default()
+    };
+    initial_game.random_state = title.bytes().fold(0x2048_u64, |state, byte| {
+        state.wrapping_mul(31).wrapping_add(u64::from(byte))
+    });
+    restart_2048(&mut initial_game);
+    let game = Rc::new(RefCell::new(initial_game));
+
+    let render_game = Rc::clone(&game);
+    let render_document = document.clone();
+    let render: Rc<dyn Fn()> = Rc::new(move || {
+        let game = render_game.borrow();
+        let mut html = String::new();
+        for value in game.cells.iter().flatten() {
+            let class = match value {
+                0 => "tile empty",
+                2 => "tile v2",
+                4 => "tile v4",
+                8 => "tile v8",
+                16 => "tile v16",
+                32 => "tile v32",
+                64 => "tile v64",
+                _ => "tile vbig",
+            };
+            html.push_str(&format!(
+                "<div class=\"{class}\" role=\"gridcell\">{}</div>",
+                if *value == 0 {
+                    String::new()
+                } else {
+                    value.to_string()
+                }
+            ));
+        }
+        if let Some(board) = render_document.get_element_by_id("board") {
+            board.set_inner_html(&html);
+        }
+        if let Some(score) = render_document.get_element_by_id("score") {
+            score.set_text_content(Some(&game.score.to_string()));
+        }
+        if let Some(status) = render_document.get_element_by_id("status") {
+            let message = if game.game_over {
+                "Fin de partida · R o Nueva partida para reiniciar".to_string()
+            } else if game.won {
+                "¡Has llegado a 2048! Puedes seguir jugando o reiniciar.".to_string()
+            } else {
+                "Desplaza las fichas y combina los mismos valores.".to_string()
+            };
+            status.set_text_content(Some(&message));
+        }
+    });
+    render();
+
+    let key_game = Rc::clone(&game);
+    let key_render = Rc::clone(&render);
+    let keyboard =
+        Closure::<dyn FnMut(web_sys::KeyboardEvent)>::new(move |event: web_sys::KeyboardEvent| {
+            let action = match event.key().as_str() {
+                "ArrowUp" | "w" | "W" => Some(Grid2048Direction::Up),
+                "ArrowDown" | "s" | "S" => Some(Grid2048Direction::Down),
+                "ArrowLeft" | "a" | "A" => Some(Grid2048Direction::Left),
+                "ArrowRight" | "d" | "D" => Some(Grid2048Direction::Right),
+                "r" | "R" => {
+                    restart_2048(&mut key_game.borrow_mut());
+                    key_render();
+                    return;
+                }
+                _ => None,
+            };
+            if let Some(direction) = action {
+                event.prevent_default();
+                move_2048(&mut key_game.borrow_mut(), direction);
+                key_render();
+            }
+        });
+    let _ = window.add_event_listener_with_callback("keydown", keyboard.as_ref().unchecked_ref());
+    keyboard.forget();
+
+    let button_game = Rc::clone(&game);
+    let button_render = Rc::clone(&render);
+    let controls = Closure::<dyn FnMut(web_sys::Event)>::new(move |event: web_sys::Event| {
+        let Some(target) = event
+            .target()
+            .and_then(|target| target.dyn_into::<web_sys::Element>().ok())
+        else {
+            return;
+        };
+        match target.get_attribute("data-action").as_deref() {
+            Some("up") => {
+                move_2048(&mut button_game.borrow_mut(), Grid2048Direction::Up);
+            }
+            Some("down") => {
+                move_2048(&mut button_game.borrow_mut(), Grid2048Direction::Down);
+            }
+            Some("left") => {
+                move_2048(&mut button_game.borrow_mut(), Grid2048Direction::Left);
+            }
+            Some("right") => {
+                move_2048(&mut button_game.borrow_mut(), Grid2048Direction::Right);
+            }
+            Some("reset") => restart_2048(&mut button_game.borrow_mut()),
+            _ => return,
+        }
+        button_render();
+    });
+    if let Some(controls_element) = document.get_element_by_id("controls") {
+        let _ = controls_element
+            .add_event_listener_with_callback("click", controls.as_ref().unchecked_ref());
+        controls.forget();
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+fn show_dom_runtime_error(message: &str) {
+    if let Some(body) = web_sys::window()
+        .and_then(|window| window.document())
+        .and_then(|document| document.body())
+    {
+        body.set_inner_html(&format!(
+            "<main style='font:16px system-ui;color:#eee;background:#111;min-height:100vh;padding:32px'><h1>Runtime no disponible</h1><p>{}</p></main>",
+            escape_html(message)
+        ));
+    }
+}
+
+fn escape_html(value: &str) -> String {
+    value
+        .replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+        .replace('\'', "&#39;")
 }
 
 // -----------------------------------------------------------------------------
